@@ -20,7 +20,8 @@ extracted order within each column. Keep the existing vertical reading order.
 | Displayed equations | `formula` and its matching `formula_number` |
 | Code and algorithms | PDF code rules and `algorithm` |
 | Small or rotated text | PDF rules for lines without a model match |
-| Review line numbers and first-page metadata | PDF rules; front matter above the model's `abstract` region when the paper prints no abstract heading |
+| Review line numbers and first-page metadata | PDF rules; on a first page everything above the earliest of an abstract heading, the model's `abstract` region and the first run of prose is `front` (the title too) |
+| Labelled blocks, side columns, biographies, cover pages, table notes | PDF rules (0.2.19): blocks opened by Keywords, ARTICLE INFO, Key Points, Citation, publisher notes; text outside the text columns; author biographies; repository and publisher covers; "Note:" under a table. A table of contents is kept. |
 | PDF artifacts | PDF `/Artifact` marks per glyph |
 | Ruby | Dedicated rule and setting removed |
 

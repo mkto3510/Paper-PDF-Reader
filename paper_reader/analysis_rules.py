@@ -29,7 +29,7 @@ LABELS = {
     "equation": ("別行立ての数式", "Displayed equations"),
     "code": ("コード・アルゴリズム", "Code and algorithms"),
     "line_number": ("査読用行番号", "Line numbers"), "artifact": ("装飾タグ", "PDF artifacts"),
-    "front": ("著者・所属・受理日・著作権", "Authors, affiliations, dates and copyright"),
+    "front": ("題名・著者・所属・日付・著作権（前付け）", "Title, authors, affiliations, dates and copyright (front matter)"),
 }
 NUMBER = re.compile(r"[-–—―\s]*([0-9０-９]+)[-–—―\s]*$")
 MATH = re.compile(r"[=∑∫√≤≥±∂∇]|(?<=\s)\(\d+[a-z]?\)\s*$")
@@ -431,7 +431,7 @@ DOI_LINE = re.compile(r"(?:https?://doi\.org/|doi\s*:\s*)\S+", re.I)
 LETTERS = re.compile(r"[^\W\d_]")
 
 
-def _mark_page_furniture(lines, result, height, vertical_body, fraction, neighbours):
+def _mark_page_furniture(lines, result, height, vertical_body, fraction, neighbours, first_page=False):
     """In the wider edge band, a bare page number, a DOI line at the top, and text that repeats at the same place on the
     pages around this one (digits ignored: "13 of 23") are furniture: the rules the model is added to.
 
@@ -445,7 +445,7 @@ def _mark_page_furniture(lines, result, height, vertical_body, fraction, neighbo
             continue
         text = line.text.strip()
         repeated = len(LETTERS.findall(text)) >= 2 and _similar_edge(line, side, furniture_key(text), neighbours, height)
-        if NUMBER.fullmatch(text) or (side < 0 and DOI_LINE.fullmatch(text)) or repeated:
+        if NUMBER.fullmatch(text) or (side < 0 and first_page and DOI_LINE.fullmatch(text)) or repeated:
             result[key] = replace(line, kind="furniture")
 
 
@@ -464,6 +464,180 @@ def _mark_caption_starts(lines, result, width, height, evidence, regions):
         for line in members:
             if not result[id(line)].kind:
                 result[id(line)] = replace(line, kind="caption")
+
+
+# ---- What counts as running text (the viewer's extraction policy) ------------------------------------------------
+# On a first page everything above the abstract is front matter, including the title. Blocks that open with a known
+# label (keywords, article info, key points, how to cite, publisher notes), text in a side column, an author's
+# biography, a repository cover and the notes under a table are not running text either. A table of contents is.
+_BLOCK_STARTS = (
+    ("front", re.compile(r"^(?:key\s*words?|index\s+terms)\b", re.I)),
+    ("front", re.compile(r"^articleinfo\b", re.I)),
+    ("front", re.compile(r"^(?:key\s*points|(?:research\s+)?highlights)\b", re.I)),
+    ("front", re.compile(r"^(?:citation\s*:|cite\s+this\s+article|how\s+to\s+cite|please\s+cite|recommended\s+citation)", re.I)),
+    ("front", re.compile(r"^supporting\s+information\s*(?::|may\s+be)", re.I)),
+    ("front", re.compile(r"^(?:correspondence\s+to|corresponding\s+author)\b", re.I)),
+    ("front", re.compile(r"^(?:publisher[’']?s\s+note|peer\s+review\s+information|reprints\s+and\s+permissions|"
+                         r"springer\s+nature\s+remains|open\s+access\s+(?:this|article|©)|"
+                         r"submit\s+your\s+manuscript|special\s+collection\s*:)", re.I)),
+    ("margin", re.compile(r"^(?:you\s+may\s+also\s+like|annual\s+reviews\s+connect|related\s+articles?)\b", re.I)),
+    ("margin", re.compile(r"^(?:about\s+the\s+authors?|author\s+biograph(?:y|ies)|biograph(?:y|ies))\b", re.I)),
+)
+# A block that opens with one of these runs to the end of its column, whatever the gaps.
+_TO_REGION_END = re.compile(r"^(?:about\s+the\s+authors?|author\s+biograph(?:y|ies)|biograph(?:y|ies))\b", re.I)
+_ABSTRACT_START = re.compile(r"^(?:abstract|summary|plain\s+language\s+summary|significance)\b", re.I)
+_INTRODUCTION = re.compile(r"^(?:[ivx]+\.|\d+\.?)\s*introduction", re.I)
+_REPOSITORY = re.compile(r"generated\s+automatically\s+upon\s+download|research\s+collection\b.{0,40}\bterms\s+of\s+use|"
+                         r"this\s+is\s+a\s+pdf(?:\s+file)?\s+of\s+an\s+article\s+that\s+has\s+undergone\s+enhancements|"
+                         r"see\s+discussions,\s+stats,\s+and\s+author\s+profiles|editor.s\s+summary.{0,400}permissions", re.I)
+_BIOGRAPHY = re.compile(r"\b(?:received|earned|obtained)\s+(?:his|her|the|their)\s+(?:b\.?\s?s|m\.?\s?s|ph\.?\s?d|b\.?\s?sc|"
+                        r"m\.?\s?sc|bachelor|master|doctor)|\bis\s+currently\s+(?:working\s+toward|a|an)\b|"
+                        r"\b(?:his|her|their)\s+(?:current\s+)?research\s+(?:interests?|focus(?:es)?)\s+(?:include|are|is|on)\b", re.I)
+# A biography opens with the person's name or with "He" / "She" and then says who they are.
+_BIO_OPENING = re.compile(r"^(?:[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){1,3}\s*(?:\([^)]*\)\s*)?(?:is|was|received|earned|obtained|joined|has)\b|"
+                          r"(?:He|She|His|Her)\b)")
+_TABLE_NOTE = re.compile(r"^(?:notes?|sources?)\s*[:.]", re.I)
+_TOC_ROW = re.compile(r"^\d+(?:\.\d+)+\s+\S.*\S\s+\d{1,4}$|\S\s*\.{3,}\s*\d{1,4}$|^\d+(?:\.\d+)*\s+\S.{3,}\s\d{1,4}$")
+
+
+def _words(text):
+    return len(re.findall(r"[^\W\d_]{2,}", text))
+
+
+def _text_start(lines, regions, size, width, limit_gap=2.0):
+    """The top of the first run of four prose lines at the size of the running text: where the text itself begins."""
+    tops = []
+    for region in regions:
+        run = []
+        for line in region:
+            ordinary = (line.horizontal and abs(line.size - size) <= size * .08 and line.box[2] - line.box[0] >= width * .24
+                        and _words(line.text) >= 6)
+            if ordinary and (not run or line.box[1] - run[-1].box[3] <= size * limit_gap):
+                run.append(line)
+            else:
+                run = [line] if ordinary else []
+            if len(run) == 4:
+                tops.append(run[0].box[1])
+                break
+    return min(tops, default=None)
+
+
+def _front_limit(lines, regions, size, width, detections):
+    """The earliest evidence of where the abstract or the text starts on a first page, or None."""
+    evidence = [line.box[1] for line in lines if line.horizontal and _ABSTRACT_START.match(_unspaced(line.text).strip())]
+    evidence += [line.box[1] for line in lines if line.horizontal and BODY_START.match(_unspaced(line.text))]
+    evidence += [line.box[1] for line in lines if line.horizontal and _INTRODUCTION.match(line.text.strip())]
+    evidence += [region.box[1] for region in detections if region.label == "abstract"]
+    start = _text_start(lines, regions, size, width)
+    if start is not None:
+        evidence.append(start)
+    return min(evidence, default=None)
+
+
+def _block_kind(line):
+    text = _unspaced(line.text).strip()
+    for kind, pattern in _BLOCK_STARTS:
+        if pattern.match(text):
+            return kind
+    return None
+
+
+def _mark_blocks(lines, result, regions, size):
+    """Mark each block that opens with a known label: the lines that follow in the column until a blank gap."""
+    for region in regions:
+        for index, line in enumerate(region):
+            if result[id(line)].kind or not line.horizontal or (kind := _block_kind(line)) is None:
+                continue
+            block = [line]
+            for following in region[index + 1:]:
+                if (not following.horizontal or result[id(following)].kind or _block_kind(following)
+                        or _ABSTRACT_START.match(_unspaced(following.text).strip())
+                        or (following.box[1] - block[-1].box[3] > size * 1.5 and not _TO_REGION_END.match(_unspaced(line.text).strip()))
+                        or not line.box[0] - size * 2 <= following.box[0] <= line.box[0] + size * 3):
+                    break   # a blank gap, or a line that is not in the same column
+                block.append(following)
+            for member in block:
+                result[id(member)] = replace(member, kind=kind)
+
+
+def _mark_side_columns(lines, result, size, width):
+    """Text that stands wholly outside the columns of the running text, left or right, is a sidebar or a margin note."""
+    prose = [line for line in lines if line.horizontal and not result[id(line)].kind
+             and line.box[2] - line.box[0] >= width * .2 and _words(line.text) >= 5]
+    if len(prose) < 12 or max(line.box[2] for line in prose) - min(line.box[0] for line in prose) < width * .5:
+        return
+    left, right = min(line.box[0] for line in prose), max(line.box[2] for line in prose)
+    for line in lines:
+        if (not result[id(line)].kind and line.horizontal and _words(line.text) >= 2
+                and line.box[2] - line.box[0] <= width * .3
+                and (line.box[2] < left - size * 1.5 or line.box[0] > right + size * 1.5)):
+            result[id(line)] = replace(line, kind="margin")
+
+
+def _mark_notes_and_bios(lines, result, size):
+    """Notes under a table, the rest of a caption in its block, and an author's biography."""
+    blocks = defaultdict(list)
+    for line in lines:
+        blocks[line.paragraph].append(line)
+    for block in blocks.values():
+        block.sort(key=lambda line: (line.box[1], line.box[0]))
+        text = " ".join(line.text for line in block)
+        if len(block) >= 2 and _BIO_OPENING.match(block[0].text.strip()) and _BIOGRAPHY.search(text):
+            for line in block:
+                if not result[id(line)].kind:
+                    result[id(line)] = replace(line, kind="margin")
+            continue
+        started = None
+        for index, line in enumerate(block):
+            kind = result[id(line)].kind
+            if kind == "caption":
+                started = line
+            elif started is not None and not kind and line.horizontal and abs(line.size - started.size) <= started.size * .06:
+                previous = block[index - 1]
+                if line.box[1] - previous.box[3] < started.size * .45 and abs(line.box[0] - started.box[0]) < started.size * 2.5:
+                    result[id(line)] = replace(line, kind="caption")
+                    continue
+                started = None
+            elif started is not None:
+                started = None
+            if not kind and line.horizontal and _TABLE_NOTE.match(line.text.strip()):
+                for note in block[index:]:
+                    if not result[id(note)].kind:
+                        result[id(note)] = replace(note, kind="table")
+                break
+
+
+def _toc_page(lines, result):
+    """A table of contents is running text: its rows are not a table, whatever the model says."""
+    rows = [line for line in lines if line.horizontal and _TOC_ROW.match(line.text.strip())]
+    # A row can also be printed as three objects: the section number, the title, the page.
+    numbers = [line for line in lines if line.horizontal and re.fullmatch(r"\d+(?:\.\d+)+\.?", line.text.strip())]
+    pages = [line for line in lines if line.horizontal and re.fullmatch(r"\d{1,4}", line.text.strip())]
+    if len(rows) < 6 and not (len(numbers) >= 6 and len(pages) >= 6):
+        return
+    for line in lines:
+        if result[id(line)].kind == "table":
+            result[id(line)] = replace(line, kind="")
+
+
+def _apply_policy(lines, result, width, height, size, vertical_body, detections, regions, first_page):
+    if vertical_body:
+        return
+    if _REPOSITORY.search(" ".join(line.text for line in lines)):   # a cover page: all of it is out
+        for line in lines:
+            if not result[id(line)].kind:
+                result[id(line)] = replace(line, kind="front")
+        return
+    if first_page:
+        limit = _front_limit(lines, regions, size, width, detections)
+        if limit is not None:
+            for line in lines:
+                if line.horizontal and not result[id(line)].kind and line.box[3] <= limit + 1:
+                    result[id(line)] = replace(line, kind="front")
+    _toc_page(lines, result)
+    _mark_blocks(lines, result, regions, size)
+    _mark_side_columns(lines, result, size, width)
+    _mark_notes_and_bios(lines, result, size)
 
 
 def classify_layout(lines, width, height, evidence, options, detections, regions, first_page=False,
@@ -498,13 +672,15 @@ def classify_layout(lines, width, height, evidence, options, detections, regions
             result[key] = replace(line, kind=MODEL_KINDS[match.label])
 
     _mark_edge_band(lines, result, height, vertical_body, options.get("edge_cut", 0) / 100)
-    _mark_page_furniture(lines, result, height, vertical_body, edge_fraction, neighbours)
+    _mark_page_furniture(lines, result, height, vertical_body, edge_fraction, neighbours, first_page)
     _mark_caption_starts(lines, result, width, height, evidence, regions)
     if first_page:
         # The model knows where the abstract starts, so the lines above it can be read as front matter even when
         # the paper prints no "Abstract" heading.
         abstracts = [region for region in detections if region.label == "abstract"]
         _mark_front_matter(lines, result, size, set(), max(abstracts, key=lambda r: r.score).box[1] if abstracts else None)
+
+    _apply_policy(lines, result, width, height, size, vertical_body, detections, regions, first_page)
 
     excluded = {key for key, line in result.items() if line.kind}
     local_sizes, prose = _regional_prose(regions, width, height, edge_fraction, vertical_body, excluded)
