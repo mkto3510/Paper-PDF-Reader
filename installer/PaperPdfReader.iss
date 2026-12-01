@@ -35,7 +35,7 @@ Name: "startmenuicon"; Description: "Create a Start menu shortcut"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\PaperPdfViewer\*"; DestDir: "{app}"; Excludes: "data,data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\PaperPdfViewer\*"; DestDir: "{app}"; Excludes: "\data,\data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: startmenuicon

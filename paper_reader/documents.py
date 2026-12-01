@@ -15,7 +15,7 @@ from .translation import Translations
 # One reference or figure scan request reads pages for about this long, so the scan is not slowed by a
 # worker round trip per page. Requests that arrive meanwhile wait at most this long.
 SCAN_BUDGET_MS = 40
-LAYOUT_OPERATIONS = frozenset(("text", "selection_page", "paragraphs", "search"))
+LAYOUT_OPERATIONS = frozenset(("text", "selection_page", "paragraphs", "search", "highlight_text"))
 
 
 def signature(path):
@@ -194,6 +194,14 @@ class Document(QObject):
             if self.loading or self.disposed or self._layout_snapshot is None or self._layout_error is not None:
                 done(None, None)
                 return
+            if name == "highlight_text":
+                # The main worker owns the mutable annotation. Give the layout worker
+                # its displayed geometry, including edits made since the PDF was opened.
+                note = self.get_note(args)
+                if note is None:
+                    done(None, None)
+                    return
+                args = args[0], note["quads"]
             try:
                 session = self.store.layout_session()
             except OSError as error:
@@ -583,7 +591,7 @@ class Document(QObject):
                 and key not in self.deleting_notes
                 and self.get_note(key) is not None and (job is None or job.state not in ("waiting", "running")))
 
-    def resized(self, key, first, last, selected, on_error):
+    def resized(self, key, quads, selected, on_error):
         if not self.can_resize(key):
             return
         self.resizing_notes.add(key)
@@ -606,7 +614,7 @@ class Document(QObject):
             self.resizing_notes.discard(key)
             on_error()
 
-        self.mutate("resize_highlight", (page, xref, first, last), {page}, moved, failed)
+        self.mutate("resize_highlight", (page, xref, quads), {page}, moved, failed)
 
     def translate_highlights(self, targets, profile, settings, empty_message):
         active = self.jobs.get(targets)

@@ -41,7 +41,9 @@ def fixture(path, lower="Lower line comes first in the file."):
         # (in reading order) number the two lines differently.
         page.insert_text((60, 300), lower)
         page.insert_text((60, 200), "Upper line comes second in the file.")
-        pdf.new_page(width=600, height=700).insert_text((60, 100), "A light second page.")
+        second = pdf.new_page(width=600, height=700)
+        second.insert_text((60, 100), "A light second page.")
+        second.add_highlight_annot(second.search_for("second page", quads=True))
         pdf.save(path)
 
 
@@ -122,6 +124,10 @@ def main():
                 for name, args, callback, options in held:
                     real(name, args, callback, **options)
             wait(lambda: (root / "entered").exists(), "Layout inference did not start")
+            wait(lambda: doc.annotations.get(1), "The notes waited for layout inference")
+            key = next(iter(doc.annotations[1]))
+            note_sources = []
+            doc.request("highlight_text", key, lambda source, error: note_sources.append((source, error)))
 
             # No cache entry exists at this new zoom. It must be drawn while
             # the layout worker is still inside the model call.
@@ -136,7 +142,7 @@ def main():
             view.change_zoom(1.15)
             assert not has_tile(1)
             wait(lambda: has_tile(1), "Drawing the next page waited for layout inference")
-            assert not choices
+            assert not choices and not note_sources
             (root / "resume").touch()
             wait(lambda: choices, "The selection did not resolve")
             assert 0 not in view.provisional and not view.selection_pending()
@@ -144,6 +150,8 @@ def main():
             assert final_row != row, "The fixture should number the lines differently"
             assert view.selection_range[0][1] == final_row, view.selection_range
             assert [choice.source for choice in choices] == ["Upper line comes second in the file."] * 2
+            wait(lambda: note_sources, "The highlight's text did not resolve")
+            assert note_sources == [("second page", None)], note_sources
 
             fixture(path, lower="A replacement page has different text.")
             reloads = []

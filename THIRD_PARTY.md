@@ -6,7 +6,7 @@
 - PyMuPDF 1.28.2 と MuPDF（AGPL-3.0）。[PyMuPDF のソースコードと MuPDF のリビジョン](https://github.com/pymupdf/PyMuPDF/tree/1.28.2)
 - PySide6 Essentials と Shiboken6 6.12.0（LGPL-3.0 または GPL）。[Qt for Python のソースコード](https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0)
 - Qt 6.12.0 の共有ライブラリとプラグイン。[Qt のソースコードとモジュールごとのライセンス](https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/)
-- Python 3.12.14（PSF ライセンス）。[CPython のソースコード](https://github.com/python/cpython/tree/v3.12.14)
+- Python 3.12（PSF ライセンス）。`LICENSES/Python-SOURCE.txt` に同梱バージョンのソースコードを記載しています。
 - PyInstaller 6.22.3 のブートローダー（GPL-2.0-or-later、PyInstaller の例外付き）。[PyInstaller のソースコード](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3)
 - pypdf 7.1.1（BSD-3-Clause）。[pypdf のソースコード](https://github.com/py-pdf/pypdf/tree/7.1.1)
 - PP-DocLayout-S（Apache-2.0）。[同梱する公式モデルのリビジョン](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/tree/d57ac8cee45e9f07c432e5335870bd04535d2014)。ライセンス本文は `LICENSES/paddlepaddle/LICENSE` を参照してください。

@@ -26,6 +26,9 @@ def collect(output: Path) -> None:
         if python_license.is_file():
             copy2(python_license, notices / "Python-LICENSE.txt")
             break
+    version = ".".join(map(str, sys.version_info[:3]))
+    (notices / "Python-SOURCE.txt").write_text(
+        f"https://github.com/python/cpython/tree/v{version}\n", encoding="utf-8")
     root = Path(__file__).resolve().parents[1]
     for license_text in (root / "licenses").glob("*.txt"):
         copy2(license_text, notices)

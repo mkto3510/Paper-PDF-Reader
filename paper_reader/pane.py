@@ -18,7 +18,7 @@ from .font_ui import AreaMenu
 from .icons import icon, swatch
 from .navigation import NavigationHistory, PageLinks, check_hit
 from .notes import Notes
-from .selection import bounds
+from .selection import bounds, select
 from .sidebar import WrappingOutline
 from .translation import chat_request
 from .translation_dialog import TranslationDialog
@@ -869,6 +869,12 @@ class DocumentPane(QWidget):
     def resize_note(self, key, first, last):
         if not self.document.can_resize(key):
             return
+        page = key[0]
+        if not (lines := self.view.text_cache.get(page)):
+            return
+        selection = select({page: lines}, (page, *first), (page, *last), include_skipped=True)
+        if not (quads := selection.quads.get(page)):
+            return
         self.notes.commit_selected()
 
         def moved(updated):
@@ -879,7 +885,7 @@ class DocumentPane(QWidget):
             if self in self.window.controller.panes():
                 self.view.viewport().update()
 
-        self.document.resized(key, first, last, moved, failed)
+        self.document.resized(key, quads, moved, failed)
         self.view.viewport().update()
 
     def recolor_notes(self, keys, color):

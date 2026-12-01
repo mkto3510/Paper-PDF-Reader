@@ -380,16 +380,14 @@ class PdfEngine:
                 if new_color is not None or new_comment is not None:
                     self._set_annotation(annot, new_color, new_comment)
 
-    def resize_highlight(self, index, xref, first, last):
+    def resize_highlight(self, index, xref, quads):
         page = self.doc[index]
         annot = self._annotation(page, xref)
-        lines = self.text(index)
-        chosen = select({index: lines}, (index, *first), (index, *last), include_skipped=True)
-        if not chosen.quads:
+        if not quads:
             return xref
         color, opacity, info, flags = annot.colors["stroke"], annot.opacity, annot.info, annot.flags
         blend = annot.blendmode
-        new = page.add_highlight_annot([mu.Quad(*quad) for quad in chosen.quads[index]])
+        new = page.add_highlight_annot([mu.Quad(*quad) for quad in quads])
         if color:
             new.set_colors(stroke=color)
         new.set_info({key: value for key, value in info.items()
@@ -400,14 +398,10 @@ class PdfEngine:
         page.delete_annot(annot)
         return new_xref
 
-    def highlight_text(self, index: int, xref: int):
-        page = self.doc[index]
-        annot = page.load_annot(xref)
-        vertices = annot.vertices or []
-        rectangles = [mu.Quad(*vertices[i:i + 4]).rect * page.rotation_matrix
-                      for i in range(0, len(vertices) - 3, 4)]
+    def highlight_text(self, index: int, quads):
         from .selection import clean_source
 
+        rectangles = [mu.Quad(*quad).rect for quad in quads]
         raw = []
         for line in self.text(index):
             selected = []
