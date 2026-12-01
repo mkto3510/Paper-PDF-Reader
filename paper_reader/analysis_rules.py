@@ -198,9 +198,11 @@ def _author_line(text):
     each possibly followed by a note mark (a digit, an asterisk, a dagger)."""
     if re.search(r"[()（）［］\[\]「」『』]", text):
         return False  # a name list has no brackets; a wrapped line of a sentence often has one
-    plain = re.sub(r"[\d*†‡§¶²³¹⁰-⁹＊]+", "", text)
+    plain = re.sub(r"[\d*†‡§¶²³¹⁰-⁹＊]+", "", unicodedata.normalize("NFKD", text))
+    plain = "".join(char for char in plain if not unicodedata.combining(char))  # Özdemir, Doğan, Çakir
+    plain = re.sub("[‐-―]", "-", plain)  # Jean‐Mathieu: a Unicode hyphen
     plain = re.sub(r"\s[a-z](?!\w)", "", plain)  # a letter that marks an affiliation: "Petaev b"
-    parts = [part.strip() for part in re.split(r",|;|\band\b|&|・|、|，", plain) if part.strip()]
+    parts = [part.strip() for part in re.split(r",|;|\band\b|&|・|·|•|、|，", plain) if part.strip()]
     if len(parts) < 2 or len(text) > 200:
         return False
     names = sum(bool(LATIN_NAME.fullmatch(part) or (JAPANESE_NAME.fullmatch(part) and len(parts) >= 3))
@@ -208,15 +210,41 @@ def _author_line(text):
     return names >= len(parts) * .8
 
 
-def _mark_front_matter(lines, result, size, body_ids):
+FRONT_BADGE = re.compile(r"^check\s+for\s+updates$|^crossmark$", re.I)
+
+
+def _author_rows(lines, limit):
+    """Ids of the lines of a printed row that reads as a list of authors although it is split into several objects
+    (a name, then a superscript mark, then the next name), which no single piece shows."""
+    found = set()
+    for _, row in _rows(lines):
+        parts = sorted((line for line in row if line.horizontal and line.box[3] <= limit + 1), key=lambda line: line.box[0])
+        # A sidebar can share the printed row with the names: read each run of objects that touch on its own.
+        runs = []
+        for part in parts:
+            if runs and part.box[0] - runs[-1][-1].box[2] <= part.size * 2.5:
+                runs[-1].append(part)
+            else:
+                runs.append([part])
+        for run in runs:
+            if len(run) >= 2 and _author_line(" ".join(line.text.strip() for line in run)):
+                found.update(id(line) for line in run)
+    return found
+
+
+def _mark_front_matter(lines, result, size, body_ids, text_top=None):
     """Mark the author line, the affiliations, the contact line and the dates of a first page.
 
     Only lines above the first line that opens the text (an abstract, keywords, an introduction) are looked at, and
-    when no such line is found nothing is marked: the title and the abstract are text to read, not front matter."""
-    starts = [line for line in lines if line.horizontal and BODY_START.match(_unspaced(line.text))]
+    when no such line is found nothing is marked: the title and the abstract are text to read, not front matter.
+    `text_top` is where the model found the abstract, for the papers that print no heading above it."""
+    starts = [line.box[1] for line in lines if line.horizontal and BODY_START.match(_unspaced(line.text))]
+    if text_top is not None:
+        starts.append(text_top)
     if not starts:
         return
-    limit = min(line.box[1] for line in starts)
+    limit = min(starts)
+    authors = _author_rows(lines, limit)
     for line in lines:
         text = line.text.strip()
         if (result[id(line)].kind or not line.horizontal or line.box[3] > limit + 1 or id(line) in body_ids
@@ -227,7 +255,7 @@ def _mark_front_matter(lines, result, size, body_ids):
             continue  # a line that goes on from the one above, or opens an indented paragraph: running text
         sentence = len(text.split()) >= 12 and text.endswith(".")
         if (DATE_LINE.match(text) or CONTACT.search(text) or (AFFILIATION.search(text) and not sentence)
-                or _author_line(text)):
+                or _author_line(text) or id(line) in authors or FRONT_BADGE.match(text)):
             result[id(line)] = replace(line, kind="front")
 
 
@@ -236,7 +264,10 @@ def _mark_front_matter(lines, result, size, body_ids):
 # one, so a date line needs a month or a year.
 NOTE_DATE = re.compile(r"^(?:manuscript\s+)?(?:received|accepted|revised|published|available\s+online|submitted)\b.{0,70}?"
                        r"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b(?:19|20)\d\d\b)", re.I)
-NOTE_LEAD = re.compile(r"^(?:the\s+authors?\s+(?:is|are|was|were)\s+with|\*+\s*corresponding\s+authors?|"
+NOTE_AFFILIATION = re.compile(r"^\d{1,2}\s?(?=[A-ZÀ-ÖØ-Ý])[^.]{0,80}?(?<![A-Za-z])(?:universit(?:y|é|ät|à)|institut(?:e|ion)?|"
+                              r"department|centre|center|laborator(?:y|ies)|school|observator(?:y|ies)|academy)\b", re.I)
+NOTE_LEAD = re.compile(r"^(?:authors?,?\s+some\s+rights\s+reserved|all\s+rights\s+reserved|"
+                       r"the\s+authors?\s+(?:is|are|was|were)\s+with|\*+\s*corresponding\s+authors?|"
                        r"corresponding\s+authors?\b|\*?\s*e-?mail\s*:|digital\s+object\s+identifier|copyright\b|\(c\)\s*\d{4}|©)",
                        re.I)
 
@@ -247,7 +278,8 @@ def _mark_front_notes(lines, result, width, height, size):
     chain = None  # the first line of the note being followed, the bottom and the right edge of what has been seen
     for line in below:
         text = line.text.strip()
-        opens = bool(text) and (text[0].isupper() or text[0] in "*©(") and (NOTE_DATE.match(text) or NOTE_LEAD.match(text))
+        opens = bool(text) and (text[0].isupper() or text[0] in "*©(" or text[:6].lower() == "e-mail") and (
+            NOTE_DATE.match(text) or NOTE_LEAD.match(text) or NOTE_AFFILIATION.match(text))
         if opens and line.size <= size * 1.05:
             chain = line, line.box[3], line.box[2]
         elif chain is not None:
@@ -468,6 +500,11 @@ def classify_layout(lines, width, height, evidence, options, detections, regions
     _mark_edge_band(lines, result, height, vertical_body, options.get("edge_cut", 0) / 100)
     _mark_page_furniture(lines, result, height, vertical_body, edge_fraction, neighbours)
     _mark_caption_starts(lines, result, width, height, evidence, regions)
+    if first_page:
+        # The model knows where the abstract starts, so the lines above it can be read as front matter even when
+        # the paper prints no "Abstract" heading.
+        abstracts = [region for region in detections if region.label == "abstract"]
+        _mark_front_matter(lines, result, size, set(), max(abstracts, key=lambda r: r.score).box[1] if abstracts else None)
 
     excluded = {key for key, line in result.items() if line.kind}
     local_sizes, prose = _regional_prose(regions, width, height, edge_fraction, vertical_body, excluded)

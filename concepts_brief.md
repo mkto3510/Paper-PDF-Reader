@@ -20,7 +20,7 @@ extracted order within each column. Keep the existing vertical reading order.
 | Displayed equations | `formula` and its matching `formula_number` |
 | Code and algorithms | PDF code rules and `algorithm` |
 | Small or rotated text | PDF rules for lines without a model match |
-| Review line numbers and first-page metadata | PDF rules |
+| Review line numbers and first-page metadata | PDF rules; front matter above the model's `abstract` region when the paper prints no abstract heading |
 | PDF artifacts | PDF `/Artifact` marks per glyph |
 | Ruby | Dedicated rule and setting removed |
 
