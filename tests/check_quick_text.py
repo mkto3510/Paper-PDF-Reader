@@ -80,6 +80,7 @@ def main():
         start_worker = partial(gated_worker, gate=root)
         with patch("paper_reader.session._run_worker", start_worker):
             control = Application(app, root)
+            control.documents.layout_session()
         control.preferences.data["autoSave"] = False
         try:
             window = control.new_window()
@@ -120,9 +121,8 @@ def main():
             QTest.qWait(150)
             assert not choices and 0 in view.provisional, "The copy must wait for the classified lines"
             doc.request = real
-            with patch("paper_reader.session._run_worker", start_worker):
-                for name, args, callback, options in held:
-                    real(name, args, callback, **options)
+            for name, args, callback, options in held:
+                real(name, args, callback, **options)
             wait(lambda: (root / "entered").exists(), "Layout inference did not start")
             wait(lambda: doc.annotations.get(1), "The notes waited for layout inference")
             key = next(iter(doc.annotations[1]))
