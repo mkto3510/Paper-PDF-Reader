@@ -9,7 +9,10 @@ import sys
 def collect(output: Path) -> None:
     notices = output / "LICENSES"
     notices.mkdir(exist_ok=True)
-    for name in ("PyMuPDF", "PySide6-Essentials", "shiboken6", "PyInstaller", "pypdf"):
+    for name in ("PyMuPDF", "PySide6-Essentials", "shiboken6", "PyInstaller", "pypdf",
+                 "paddlepaddle", "numpy", "opencv-contrib-python", "opt-einsum", "protobuf",
+                 "httpx", "httpcore", "anyio", "h11", "idna", "certifi", "typing-extensions",
+                 "networkx", "safetensors", "pillow", "setuptools", "packaging"):
         for file in distribution(name).files:
             filename = file.name.lower()
             if "licenses" in file.parts or filename.startswith(("license", "copying", "notice", "copyright")):
@@ -23,6 +26,9 @@ def collect(output: Path) -> None:
         if python_license.is_file():
             copy2(python_license, notices / "Python-LICENSE.txt")
             break
+    version = ".".join(map(str, sys.version_info[:3]))
+    (notices / "Python-SOURCE.txt").write_text(
+        f"https://github.com/python/cpython/tree/v{version}\n", encoding="utf-8")
     root = Path(__file__).resolve().parents[1]
     for license_text in (root / "licenses").glob("*.txt"):
         copy2(license_text, notices)

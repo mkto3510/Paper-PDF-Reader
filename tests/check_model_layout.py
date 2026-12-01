@@ -1,0 +1,147 @@
+"""Regression checks for model-driven exclusions and native-order repair."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pymupdf as mu
+
+from paper_reader.analysis_rules import DEFAULT_RULES, MODEL_KINDS
+from paper_reader.doclayout import LABELS, Region, _page_regions
+from paper_reader.pdf import PdfEngine
+from paper_reader.preferences import load_preferences
+from paper_reader.selection import Glyph, Line, correct_layout_order, join_selections
+
+
+def line(text, x, y, width, kind=""):
+    box = (x, y, x + width, y + 10)
+    return Line((Glyph(text, box, ()),), box, 10, True, 0, kind)
+
+
+def check_xy_cut():
+    columns = [[line(f"{name}{row}", x, 100 + row * 17, 145) for row in range(5)]
+               for name, x in (("A", 35), ("B", 220), ("C", 420))]
+    columns[0][2] = line("Short line in the left column", 35, 134, 48)
+    flattened = tuple(item for column in columns for item in column)
+    labels = {id(item): "text" for item in flattened}
+    for count in (2, 3):
+        native = tuple(item for column in columns[:count] for item in column)
+        mixed = tuple(item for row in zip(*columns[:count]) for item in row)
+        assert correct_layout_order(native, 600, labels) == native
+        assert correct_layout_order(mixed, 600, labels) == native
+        assert correct_layout_order(mixed, 600, {}) == mixed
+    title = line("A full-width heading between the column groups", 40, 220, 520)
+    lower = [[line(f"second {name}{row}", x, 255 + row * 16, 145) for row in range(5)]
+             for name, x in (("L", 50), ("R", 345))]
+    labels.update({id(item): "text" for column in lower for item in column})
+    mixed = [item for row in zip(*columns) for item in row]
+    caption = line("Fig. 1", 50, 185, 45, "caption")
+    mixed.insert(4, caption)
+    mixed.extend((title, *(item for row in zip(*lower) for item in row)))
+    expected = list(flattened)
+    expected.insert(4, caption)
+    expected.extend((title, *(item for column in lower for item in column)))
+    assert correct_layout_order(tuple(mixed), 600, labels) == tuple(expected)
+    short_title = line("Centered heading", 125, 220, 320)
+    labels[id(short_title)] = "paragraph_title"
+    mixed[mixed.index(title)] = short_title
+    expected[expected.index(title)] = short_title
+    assert correct_layout_order(tuple(mixed), 600, labels) == tuple(expected)
+
+
+def check_coordinates():
+    with mu.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        page.set_cropbox(mu.Rect(20, 30, 575, 776))
+        source = mu.Rect(35, 60, 135, 105)
+        scale = 1.37
+        for rotation in (0, 90, 180, 270):
+            page.set_rotation(rotation)
+            matrix = mu.Matrix(scale, scale)
+            pixmap = page.get_pixmap(matrix=matrix)
+            transformed = source * page.rotation_matrix * matrix
+            box = [transformed.x0 - pixmap.x, transformed.y0 - pixmap.y,
+                   transformed.x1 - pixmap.x, transformed.y1 - pixmap.y]
+            output = [(8, .9, *box)]
+            region, = _page_regions(output, pixmap, scale, page.derotation_matrix)
+            assert max(abs(a - b) for a, b in zip(region.box, source)) < .001, (rotation, region)
+
+
+def check_engine(folder):
+    path = folder / "layout.pdf"
+    with mu.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        for x, y, value in ((100, 100, "The first body line is ordinary prose."),
+                            (100, 130, "Table 1. Reported measurements"),
+                            (100, 150, "Ground truth"),
+                            (100, 180, "The next body line is ordinary prose."),
+                            (100, 710, "The footnote appears below the body."),
+                            (100, 18, "Running header")):
+            page.insert_text((x, y), value, fontsize=10)
+        page = doc.new_page(width=600, height=800)
+        page.insert_text((100, 150), "This line remains when the model cannot run.")
+        page = doc.new_page(width=600, height=800)
+        page.insert_text((100, 150), "Table 2. A valid empty detection leaves this line in the text.")
+        page = doc.new_page(width=600, height=800)
+        for x, text in ((200, "Left column"), (350, "Middle column"), (470, "Right column")):
+            page.insert_text((x, 220), text, rotate=90)
+        doc.save(path)
+
+    def detect(page):
+        if page.number == 1:
+            return None
+        if page.number == 2:
+            return ()
+        if page.number == 3:
+            return (Region("text", (170, 0, 500, 250), .91),)
+        return (
+            Region("text", (90, 87, 350, 105), .90),
+            Region("table", (90, 117, 350, 155), .95),
+            Region("table_title", (90, 117, 350, 135), .89),
+            Region("text", (90, 167, 350, 185), .90),
+            Region("footnote", (90, 697, 350, 715), .85),
+            Region("header", (90, 3, 350, 25), .80),
+        )
+
+    engine = PdfEngine(folder)
+    try:
+        engine.open(str(path))
+        with patch("paper_reader.pdf_analysis.detect_layout", side_effect=detect) as model:
+            engine.quick_text(0)
+            engine.citation_at(0, 100, 100)
+            assert model.call_count == 0
+            first, full = engine.selection_page(0, (0, 0, 0), (0, 999, 999), "")
+            assert [line.kind for line in engine.text(0)] == ["furniture", "", "caption", "table", "", "footnote"]
+            assert "Ground truth" in full.source and "Ground truth" not in first.source
+            assert "reported measurements" not in first.source.casefold()
+            assert [item.kind for item in first.exclusions] == ["furniture", "caption", "table", "footnote"]
+            assert engine.search(0, "Ground truth", False, False, False)
+            engine.update_rules(dict(DEFAULT_RULES, table=False))
+            assert "Ground truth" in engine.selection_page(0, (0, 0, 0), (0, 999, 999), "")[0].source
+            assert model.call_count == 1
+            bad = engine.selection_page(1, (1, 0, 0), (1, 999, 999), "")[0]
+            empty = engine.selection_page(2, (2, 0, 0), (2, 999, 999), "")[0]
+            assert bad.layout_failed_pages == (1,) and "cannot run" in bad.source
+            assert not empty.layout_failed_pages and empty.source.startswith("Table 2")
+            assert join_selections([bad, empty]).layout_failed_pages == (1,)
+            assert model.call_count == 3
+            assert [line.text for line in engine.text(3)] == ["Right column", "Middle column", "Left column"]
+            assert [line.text for line in engine.text(3)] == [
+                line.text for line in engine.analysis.text(3, navigation=True)
+            ]
+    finally:
+        engine.close()
+
+
+if __name__ == "__main__":
+    assert set(MODEL_KINDS) == set(LABELS) - {"seal"}
+    check_xy_cut()
+    check_coordinates()
+    with TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        check_engine(folder)
+        settings = folder / "settings.json"
+        settings.write_text('{"rules":{"ruby":false,"table":false}}', encoding="utf-8")
+        rules = load_preferences(settings)["rules"]
+        assert "ruby" not in rules and rules["table"] is False
+    print("PASS model precedence, XY-cut repair, CropBox and rotation, shared order/cache, and fallback")

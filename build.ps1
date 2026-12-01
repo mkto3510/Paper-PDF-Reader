@@ -1,12 +1,14 @@
 # Build both Windows x64 formats from one application folder.
 param(
     [string]$IsccPath,
+    [string]$PythonPath,
     [switch]$PortableOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+$python = if ($PythonPath) { (Resolve-Path -LiteralPath $PythonPath).Path }
+          else { Join-Path $PSScriptRoot '.venv\Scripts\python.exe' }
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Create .venv and install requirements-build.txt first.'
 }
@@ -23,19 +25,26 @@ if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') {
 New-Item -ItemType Directory -Path 'build' -Force | Out-Null
 $originalPath = $env:PATH
 $originalCache = $env:PYINSTALLER_CONFIG_DIR
+$modelFiles = @('inference.json', 'inference.pdiparams', 'inference.yml')
+$modelDir = Invoke-BuildStep $python @('tools\setup_doclayout.py')
+$modelArgs = foreach ($name in $modelFiles) {
+    '--add-data'
+    '{0}:data/models/pp-doclayout-s' -f (Join-Path $modelDir $name)
+}
 try {
     # DLL discovery must use the wheels, Python, and Windows system DLLs.
     # Other developer tools on PATH can ship incompatible DLLs with the same names.
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $env:PYINSTALLER_CONFIG_DIR = Join-Path $PSScriptRoot 'build\pyinstaller-cache'
-    Invoke-BuildStep $python @(
+    Invoke-BuildStep $python (@(
         '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir', '--windowed',
         '--name', 'PaperPdfViewer', '--specpath', 'build',
         '--icon', (Join-Path $PSScriptRoot 'paper_reader\icons\app.ico'),
         '--collect-binaries', 'pymupdf',
+        '--collect-binaries', 'paddle', '--copy-metadata', 'paddlepaddle',
         '--add-data', ('{0}:paper_reader/icons' -f (Join-Path $PSScriptRoot 'paper_reader\icons')),
         'run_reader.py'
-    )
+    ) + $modelArgs)
 } finally {
     $env:PATH = $originalPath
     $env:PYINSTALLER_CONFIG_DIR = $originalCache

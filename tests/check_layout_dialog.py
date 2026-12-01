@@ -71,6 +71,11 @@ def make_pdf(path):
                         (125, "Fig. 1 | An illustration between two paragraphs."),
                         (150, "This is the following paragraph of the paper.")):
             page.insert_text((60, y), text)
+            if y == 125:
+                # Exercise preview and restoring excluded text independently
+                # of the model's prediction on this synthetic page.
+                stream = page.get_contents()[-1]
+                pdf.update_stream(stream, b"/Artifact BMC\n" + pdf.xref_stream(stream) + b"\nEMC\n")
         note = page.add_highlight_annot(page.search_for("the first paragraph"))
         note.set_info(content="Original")
         note.update()

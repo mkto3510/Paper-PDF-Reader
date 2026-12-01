@@ -27,3 +27,45 @@ jobs:
             python -B $testFile.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  package:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+      - name: Build and test the portable package
+        run: |
+          $compilerInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $compilerInstaller
+          if ((Get-FileHash -LiteralPath $compilerInstaller).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+            throw 'Inno Setup download did not match the expected SHA-256.'
+          }
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $process = Start-Process -FilePath $compilerInstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', ('/DIR="{0}"' -f $compilerDir)) -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installer exited with status $($process.ExitCode)." }
+          .\build.ps1 -IsccPath (Join-Path $compilerDir 'ISCC.exe')
+      - name: Install and test the packaged application
+        run: |
+          $installer = Get-ChildItem release -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Application installer missing.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'installed Paper PDF Viewer'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $installDir)) -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Application installer exited with status $($process.ExitCode)." }
+          .\tools\smoke-portable.ps1 -ExecutablePath (Join-Path $installDir 'PaperPdfViewer.exe')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            release/*-portable.zip
+            release/*-setup.exe
+          if-no-files-found: error

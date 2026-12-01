@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, replace
 import re
 from statistics import median
@@ -56,6 +57,7 @@ class Selection:
     hyphenated: frozenset[str] = frozenset()
     starts_paragraph: bool = False
     exclusions: tuple[Exclusion, ...] = ()
+    layout_failed_pages: tuple[int, ...] = ()
 
 
 def bounds(boxes) -> Box:
@@ -274,6 +276,106 @@ def correct_stream_order(lines, width, graphics=()):
     return tuple(ordered)
 
 
+def _projection_gaps(lines, axis, minimum):
+    """Empty intervals in a projection of the text rectangles on one axis."""
+    edge = None
+    gaps = []
+    for line in sorted(lines, key=lambda item: item.box[axis]):
+        start, end = line.box[axis], line.box[axis + 2]
+        if edge is not None and start - edge >= minimum:
+            gaps.append((start - edge, (edge + start) / 2))
+        edge = end if edge is None else max(edge, end)
+    return gaps
+
+
+def _row_pairs(left, right, tolerance):
+    def heights(lines):
+        rows = []
+        for y in sorted((line.box[1] + line.box[3]) / 2 for line in lines):
+            if not rows or y - rows[-1] > tolerance:
+                rows.append(y)
+        return rows
+
+    left_y, right_y = heights(left), heights(right)
+    i = j = pairs = 0
+    while i < len(left_y) and j < len(right_y):
+        delta = left_y[i] - right_y[j]
+        if abs(delta) <= tolerance:
+            pairs += 1
+            if pairs == 3:
+                return True
+            i += 1
+            j += 1
+        elif delta < 0:
+            i += 1
+        else:
+            j += 1
+    return False
+
+
+def correct_layout_order(lines, width, labels):
+    """Use XY-cut column boundaries to repair interleaving in the native stream."""
+    body = [line for line in lines if line.horizontal and not line.kind and
+            labels.get(id(line)) in ("text", "abstract", "reference")]
+    if len(body) < 6:
+        return lines
+    typical = median(line.size for line in body)
+    evidence_ids = {id(line) for line in body if line.box[2] - line.box[0] >= width * .13}
+    ordered = list(lines)
+    headings = [line for line in lines if line.horizontal and not line.kind
+                and labels.get(id(line)) in ("doc_title", "paragraph_title")]
+    separators = sorted((line.box[1] + line.box[3]) / 2 for line in lines if line.horizontal
+                        and not line.kind and line.box[2] - line.box[0] >= width * .60)
+    bands = [[] for _ in range(len(separators) + 1)]
+    for line in body:
+        middle = (line.box[1] + line.box[3]) / 2
+        if line.box[2] - line.box[0] < width * .60:
+            bands[bisect_right(separators, middle)].append(line)
+
+    def split(band):
+        if len(band) < 6:
+            return
+        for _, cut in sorted(_projection_gaps(band, 0, max(typical * .75, width * .012)), reverse=True):
+            left = [line for line in band if line.box[2] <= cut]
+            right = [line for line in band if line.box[0] >= cut]
+            if not _row_pairs([line for line in left if id(line) in evidence_ids],
+                              [line for line in right if id(line) in evidence_ids], typical * .65):
+                continue
+            # Short centered headings can span a gutter even when their
+            # printed text is narrower than the full-width line threshold.
+            top = min(line.box[3] for line in band)
+            bottom = max(line.box[1] for line in band)
+            spanning = next((line for line in headings if top < line.box[1] and line.box[3] < bottom
+                             and line.box[0] < cut < line.box[2]), None)
+            if spanning is not None:
+                split([line for line in band if line.box[3] <= spanning.box[1]])
+                split([line for line in band if line.box[1] >= spanning.box[3]])
+                return
+            left_ids = {id(line) for line in left}
+            member_ids = left_ids | {id(line) for line in right}
+            slots = [index for index, line in enumerate(ordered) if id(line) in member_ids]
+            sides = [id(ordered[index]) in left_ids for index in slots]
+            crossings = [side for index, side in zip(slots, sides) if id(ordered[index]) in evidence_ids]
+            if sum(a != b for a, b in zip(crossings, crossings[1:])) >= 3:
+                left_order = [ordered[index] for index, is_left in zip(slots, sides) if is_left]
+                right_order = [ordered[index] for index, is_left in zip(slots, sides) if not is_left]
+                for index, line in zip(slots, (*left_order, *right_order)):
+                    ordered[index] = line
+            split(left)
+            split(right)
+            return
+        # A horizontal gap can isolate parts of the page with different gutters.
+        gaps = _projection_gaps(band, 1, typical * 1.25)
+        if gaps:
+            _, cut = max(gaps)
+            split([line for line in band if line.box[3] <= cut])
+            split([line for line in band if line.box[1] >= cut])
+
+    for band in bands:
+        split(band)
+    return tuple(ordered)
+
+
 def furniture_key(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
     return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip()
@@ -324,7 +426,8 @@ def join_selections(parts: list[Selection]) -> Selection:
                      {key: value for part in parts for key, value in part.quads.items()},
                      {key: value for part in parts for key, value in part.boxes.items()},
                      tuple(sorted({kind for part in parts for kind in part.skipped})),
-                     exclusions=tuple(item for part in parts for item in part.exclusions))
+                     exclusions=tuple(item for part in parts for item in part.exclusions),
+                     layout_failed_pages=tuple(page for part in parts for page in part.layout_failed_pages))
 
 
 def next_printed_line(lines, index):
@@ -392,7 +495,7 @@ def select(pages: dict[int, tuple[Line, ...]], first: tuple[int, int, int],
                 elif not origin:
                     omit = enabled
                 else:
-                    omit = enabled and (not edge or kind in ("furniture", "ruby", "line_number"))
+                    omit = enabled and (not edge or kind in ("furniture", "line_number"))
                 if omit:
                     exclude(page, kind or "body", selected)
                     continue

@@ -34,6 +34,20 @@ PDF 本文にフォーカスがあるとき、「ページ全体に合わせる�
 
 ## 開発・配布ビルド
 
+### PP-DocLayout-S の検証
+
+ワークツリーでレイアウト解析を試すには，Windows x64 の Python 3.12 で作った `.venv` を使います．
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-layout.txt
+.\.venv\Scripts\python.exe .\tools\setup_doclayout.py
+.\.venv\Scripts\python.exe .\run_reader.py [PDF]
+```
+
+セットアップは固定版の公式モデルを `data/models/pp-doclayout-s` に取得し，SHA-256 を検証します．Windows の配布ビルドにはモデルと推論環境を同梱し，解析はオフラインで実行できます．モデルの読み込みや推論に失敗すると，該当ページではモデルに依存する除外を省略し，翻訳時に表示します．[公式モデルと Apache-2.0 ライセンス](https://huggingface.co/PaddlePaddle/PP-DocLayout-S)
+
+### Windows の配布ビルド
+
 Windows x64 用の Python 3.12 で `.venv` を作り、次を実行します。
 
 ```powershell
@@ -42,7 +56,7 @@ Windows x64 用の Python 3.12 で `.venv` を作り、次を実行します。
 .\build.ps1
 ```
 
-`build.ps1` は PyInstaller で実行ファイル一式を作り、ポータブル版を別の場所に展開して描画と注釈保存を試験します。同じ実行ファイル一式から Inno Setup 7 でインストーラーを作ります。`ISCC.exe` が既定の場所にない場合は `-IsccPath` で指定します。ポータブル版だけを作る場合は `-PortableOnly` を指定してください。配布ファイルは `release` に出力します。
+`build.ps1` はモデルを準備し，PyInstaller で実行ファイル一式を作ります．ポータブル版を別の場所に展開してレイアウト推論，検索，描画，注釈保存を試験します．同じ実行ファイル一式から Inno Setup 7 でインストーラーを作ります．`ISCC.exe` が既定の場所にない場合は `-IsccPath` で指定します．ポータブル版だけを作る場合は `-PortableOnly` を指定してください．配布ファイルは `release` に出力します．
 
 ## ライセンス
 

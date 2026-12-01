@@ -10,15 +10,16 @@ import unicodedata
 
 import pymupdf as mu
 
-from .analysis_rules import DEFAULT_RULES, classify, page_evidence
+from .analysis_rules import DEFAULT_RULES, classify, classify_layout, page_evidence
 from .artifacts import artifact_glyphs
 from .captions import caption_heading
 from .citations import END, HEADING, Reference, ReferenceIndex, citation_at
+from .doclayout import detect_layout
 from .layout import PageLayout
 from .paragraphs import enumerate_paragraphs
 from .search import find_page
-from .selection import (Glyph, Line, bounds, correct_stream_order, edge_band, furniture_key, reading_order,
-                        reading_regions, select)
+from .selection import (Glyph, Line, bounds, correct_layout_order, correct_stream_order, edge_band, furniture_key,
+                        reading_order, reading_regions, select)
 
 
 # Pages on each side of a figure mention that figure_nearby reads before the full scan is needed.
@@ -184,7 +185,10 @@ class PdfAnalysis:
         self.doc = None
         self.options = DEFAULT_RULES.copy()
         self.text_cache: OrderedDict = OrderedDict()
+        self.compact_cache: OrderedDict = OrderedDict()
         self.citation_cache: OrderedDict = OrderedDict()
+        self.layout_cache: OrderedDict = OrderedDict()
+        self.layout_failures: set[int] = set()
         self.evidence_cache: OrderedDict = OrderedDict()
         self.page_layouts: OrderedDict = OrderedDict()
         self.references = None
@@ -197,6 +201,9 @@ class PdfAnalysis:
     def attach(self, doc):
         self.doc = doc
         self.text_cache.clear()
+        self.compact_cache.clear()
+        self.layout_cache.clear()
+        self.layout_failures.clear()
         self.page_layouts.clear()
 
     def detach(self):
@@ -209,16 +216,20 @@ class PdfAnalysis:
         self.chapter_pages = set()
         self.evidence_cache.clear()
         self.page_layouts.clear()
+        self.compact_cache.clear()
         self.citation_cache.clear()
+        self.layout_cache.clear()
+        self.layout_failures.clear()
 
     def update_rules(self, settings):
         self.options = DEFAULT_RULES | settings
         self.text_cache.clear()
+        self.compact_cache.clear()
         self.citation_cache.clear()
         self.page_layouts.clear()
 
     def citation_at(self, page, x, y):
-        return citation_at(self.text(page, quads=False), x, y)
+        return citation_at(self.text(page, quads=False, navigation=True), x, y)
 
     def _page_layout(self, index):
         """Return the page as the index reads it, from the cache when it was read before."""
@@ -453,30 +464,62 @@ class PdfAnalysis:
             self.evidence_cache.move_to_end(index)
         return self.evidence_cache[index]
 
-    def text(self, index, *, quads=True):
-        cache = self.text_cache if quads or index in self.text_cache else self.citation_cache
+    def _layout_detections(self, index, page):
+        if index in self.layout_failures:
+            return ()
+        cache = self.layout_cache
         if index in cache:
             cache.move_to_end(index)
             return cache[index]
+        detections = detect_layout(page)
+        if detections is None:
+            self.layout_failures.add(index)
+            return ()
+        cache[index] = detections
+        if len(cache) > PAGE_LAYOUTS:
+            cache.popitem(last=False)
+        return detections
+
+    def text(self, index, *, quads=True, navigation=False):
+        if navigation:
+            cache = self.citation_cache
+        else:
+            cache = self.text_cache if quads or index in self.text_cache else self.compact_cache
+        key = (index, quads) if navigation else index
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
         page = self.read_page(index)
         width, height = page.rect.width, page.rect.height
         if page.rotation in (90, 270):
             width, height = height, width
-        lines = self._read_lines(page, self.options.get("artifact", True), quads=quads)
+        lines = self._read_lines(page, not navigation or self.options.get("artifact", True), quads=quads)
         band = self.options["edge_band"] / 100
-        neighbours = set()
-        if any(edge_band(line, height, band) for line in lines):
-            for near in range(max(0, index - 3), min(self.doc.page_count, index + 4)):
-                if near != index:
-                    neighbours.update(self._page_layout(near).edges)
+        if not lines:
+            return ()
         regions = reading_regions(lines, width)
         evidence = self._page_evidence(index, page)
-        classified = classify(lines, width, height, neighbours, evidence, self.options, regions, first_page=index == 0)
+        labels = {}
+        if navigation:
+            # Link detection retains its own text classifications and order.
+            neighbours = set()
+            if any(edge_band(line, height, band) for line in lines):
+                for near in range(max(0, index - 3), min(self.doc.page_count, index + 4)):
+                    if near != index:
+                        neighbours.update(self._page_layout(near).edges)
+            classified = classify(lines, width, height, neighbours, evidence, self.options, regions, first_page=index == 0)
+        else:
+            detections = self._layout_detections(index, page)
+            classified, labels = classify_layout(lines, width, height, evidence, self.options,
+                                                 detections, regions, first_page=index == 0)
         leading, content, trailing = [], [], []
         horizontal_body = sum(len(line.glyphs) for line in classified if line.horizontal) > sum(
             len(line.glyphs) for line in classified if not line.horizontal)
         if horizontal_body:
-            classified = correct_stream_order(classified, width, (*evidence[0], *evidence[3]))
+            if navigation:
+                classified = correct_stream_order(classified, width, (*evidence[0], *evidence[3]))
+            else:
+                classified = correct_layout_order(classified, width, labels)
         else:
             ranks = {id(line): rank for rank, line in enumerate(lines)}
             classified = tuple(classified[ranks[id(line)]] for region in regions for line in region)
@@ -487,12 +530,16 @@ class PdfAnalysis:
                 trailing.append(line)
             elif line.kind != "furniture":
                 content.append(line)
-            elif edge_band(line, height, band) < 0:
+            elif labels.get(id(line)) in ("header", "header_image") or (
+                labels.get(id(line)) not in ("footer", "footer_image") and
+                (edge_band(line, height, band) < 0 or
+                 (labels.get(id(line)) == "number" and (line.box[1] + line.box[3]) / 2 < height / 2))
+            ):
                 leading.append(line)
             else:
                 trailing.append(line)
         result = self._display_lines((*leading, *content, *trailing), page)
-        cache[index] = result
+        cache[key] = result
         if len(cache) > (12 if quads else 6):
             cache.popitem(last=False)
         return result
@@ -522,8 +569,10 @@ class PdfAnalysis:
         if origin is None:
             anchor_lines = self.text(first[0])
             origin = anchor_lines[first[1]].kind if first[1] < len(anchor_lines) else ""
-        return (select(page, first, last, origin=origin, rules=self.options),
-                select(page, first, last, include_skipped=True))
+        filtered = select(page, first, last, origin=origin, rules=self.options)
+        if index in self.layout_failures:
+            filtered = replace(filtered, layout_failed_pages=(index,))
+        return filtered, select(page, first, last, include_skipped=True)
 
     def search(self, index, query, match_case, whole, match_marks):
         return find_page(self.text(index), query, match_case, whole, match_marks)

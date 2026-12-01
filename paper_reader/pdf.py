@@ -70,7 +70,8 @@ class PdfEngine:
             self.state_ids = count(1)
             self.saved_revision = 0
             self.analysis.attach(doc)
-            return {"pages": pages, "outline": outline, "name": path.name, "signature": stamp}
+            return {"pages": pages, "outline": outline, "name": path.name, "signature": stamp,
+                    "snapshot": str(snapshot)}
         finally:
             if self.temp != snapshot:
                 if doc is not None:
@@ -379,16 +380,14 @@ class PdfEngine:
                 if new_color is not None or new_comment is not None:
                     self._set_annotation(annot, new_color, new_comment)
 
-    def resize_highlight(self, index, xref, first, last):
+    def resize_highlight(self, index, xref, quads):
         page = self.doc[index]
         annot = self._annotation(page, xref)
-        lines = self.text(index)
-        chosen = select({index: lines}, (index, *first), (index, *last), include_skipped=True)
-        if not chosen.quads:
+        if not quads:
             return xref
         color, opacity, info, flags = annot.colors["stroke"], annot.opacity, annot.info, annot.flags
         blend = annot.blendmode
-        new = page.add_highlight_annot([mu.Quad(*quad) for quad in chosen.quads[index]])
+        new = page.add_highlight_annot([mu.Quad(*quad) for quad in quads])
         if color:
             new.set_colors(stroke=color)
         new.set_info({key: value for key, value in info.items()
@@ -399,14 +398,10 @@ class PdfEngine:
         page.delete_annot(annot)
         return new_xref
 
-    def highlight_text(self, index: int, xref: int):
-        page = self.doc[index]
-        annot = page.load_annot(xref)
-        vertices = annot.vertices or []
-        rectangles = [mu.Quad(*vertices[i:i + 4]).rect * page.rotation_matrix
-                      for i in range(0, len(vertices) - 3, 4)]
+    def highlight_text(self, index: int, quads):
         from .selection import clean_source
 
+        rectangles = [mu.Quad(*quad).rect for quad in quads]
         raw = []
         for line in self.text(index):
             selected = []
@@ -528,7 +523,12 @@ class PdfEngine:
                 page.insert_text((285, 810), str(index + 1))
             sample.save(source)
         self.open(str(source))
-        pages = {index: self.text(index) for index in range(3)}
+        for index in range(3):
+            self.text(index)
+            assert index not in self.analysis.layout_failures, "Local PP-DocLayout-S inference failed."
+        assert any(self.analysis.layout_cache.values()), "PP-DocLayout-S returned no regions on the sample."
+        assert self.search(0, "Left column", False, False, False), "The analyzed text was not searchable."
+        pages = {index: self.analysis.text(index, navigation=True) for index in range(3)}
         assert all(page[0].kind for page in pages.values()), 'Running headers were not detected.'
         assert pages[0][5].text.startswith("Left column") and pages[0][6].text.startswith("Right column"), "Column order differs."
         selection = select(pages, (0, 1, 0), (2, 10, 18))

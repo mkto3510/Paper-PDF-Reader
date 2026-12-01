@@ -15,6 +15,7 @@ from .translation import Translations
 # One reference or figure scan request reads pages for about this long, so the scan is not slowed by a
 # worker round trip per page. Requests that arrive meanwhile wait at most this long.
 SCAN_BUDGET_MS = 40
+LAYOUT_OPERATIONS = frozenset(("text", "selection_page", "paragraphs", "search", "highlight_text"))
 
 
 def signature(path):
@@ -31,10 +32,9 @@ class Documents(QObject):
         self.preferences = preferences
         self.has_comment_drafts = has_comment_drafts
         self.session = PdfSession(self)
-        # A second worker that only reads page text quickly. Classifying a page (headers, tables, captions) can
-        # keep the main worker busy for seconds, and the text of the next page should not wait behind it.
-        # It starts with the app, so that it is ready by the time the first document has been opened.
+        # Provisional selection should be usable during the layout worker's first inference.
         self._quick = PdfSession(self)
+        self._layout = None
         self.translations = Translations(self, preferences.data["concurrency"])
         self.cache = TileCache()
         self.items = {}
@@ -50,7 +50,14 @@ class Documents(QObject):
     def quick_session(self):
         return self._quick
 
+    def layout_session(self):
+        if self._layout is None:
+            self._layout = PdfSession(self)
+        return self._layout
+
     def shutdown(self):
+        if self._layout is not None:
+            self._layout.shutdown()
         self.session.shutdown()
         self._quick.shutdown()
 
@@ -126,6 +133,9 @@ class Document(QObject):
         self.stamp = None
         self.password = ""
         self.quick_open = False
+        self._layout_snapshot = None
+        self._layout_open = False
+        self._layout_error = None
         self.revision = self.saved_revision = 0
         self.can_undo = self.can_redo = False
         self.mutating = self.saving = 0
@@ -162,20 +172,71 @@ class Document(QObject):
 
     def promote(self, key, priority):
         self.store.session.promote(key, priority)
+        if self._layout_open:
+            self.store.layout_session().promote(key, priority)
 
     def request(self, name, args, callback, *, priority=0, needed=None, key=None):
         generation = self.generation
         life_command = name in ("open", "close", "reload")
+        layout = name in LAYOUT_OPERATIONS
 
         def current():
             return life_command or (not self.disposed and generation == self.generation and not self.loading
+                                    and (not layout or self._layout_error is None)
                                     and (needed is None or needed()))
 
         def done(value, error):
             if life_command or (not self.disposed and generation == self.generation):
-                callback(value, error)
+                callback(value, (error or self._layout_error) if layout else error)
 
-        self.store.session.request("document", (self.identifier, name, args), done, priority=priority, key=key, needed=current)
+        session = self.store.session
+        if layout:
+            if self.loading or self.disposed or self._layout_snapshot is None or self._layout_error is not None:
+                done(None, None)
+                return
+            if name == "highlight_text":
+                # The main worker owns the mutable annotation. Give the layout worker
+                # its displayed geometry, including edits made since the PDF was opened.
+                note = self.get_note(args)
+                if note is None:
+                    done(None, None)
+                    return
+                args = args[0], note["quads"]
+            try:
+                session = self.store.layout_session()
+            except OSError as error:
+                done(None, str(error))
+                return
+            self._open_layout_reader(session)
+        session.request("document", (self.identifier, name, args), done, priority=priority, key=key, needed=current)
+
+    def _open_layout_reader(self, session):
+        if self._layout_open:
+            return
+        generation = self.generation
+        self._layout_open = True
+
+        def current():
+            return not self.disposed and generation == self.generation
+
+        def opened(info, error):
+            if current() and not (info and "pages" in info):
+                self._layout_error = error or "レイアウト解析用の PDF を開けませんでした。"
+
+        # Read from the main worker's immutable snapshot. The original file may
+        # have changed or been saved since it was opened in the viewer.
+        session.request("document", (self.identifier, "open", (self._layout_snapshot, self.password)),
+                        opened, priority=-10, needed=current)
+        session.request("document", (self.identifier, "update_rules", (self.store.preferences.data["rules"],)),
+                        lambda *_: None, priority=-9,
+                        needed=lambda: current() and self._layout_error is None)
+
+    def _close_layout_reader(self):
+        if self._layout_open:
+            self.store.layout_session().request("document", (self.identifier, "close", ()),
+                                                lambda *_: None, priority=-10)
+        self._layout_open = False
+        self._layout_error = None
 
     def load(self, callback=None, *, reload=False, password=None, automatic=False):
         if self.loading or self.disposed:
@@ -202,6 +263,8 @@ class Document(QObject):
                 return
             previous = self.info is not None
             self.generation += 1
+            self._close_layout_reader()
+            self._layout_snapshot = info.pop("snapshot")
             self.info = info
             self.stamp = info["signature"]
             if password is not None:
@@ -242,7 +305,7 @@ class Document(QObject):
 
     def quick_request(self, name, args, callback, *, priority=0, needed=None, key=None):
         """Like `request`, for the quick worker. Its error replies only mean that the quick answer is
-        unavailable (the file changed since it was opened, for example); the main worker's answer still comes."""
+        unavailable (the file changed since it was opened, for example); final layout still uses its snapshot."""
         generation = self.generation
 
         def current():
@@ -265,6 +328,12 @@ class Document(QObject):
             self.rules = latest.copy()
             self.rules_generation += 1
             self.request("update_rules", (self.rules,), lambda *_: None, priority=-9)
+            if self._layout_open:
+                generation = self.generation
+                self.store.layout_session().request("document", (self.identifier, "update_rules", (self.rules,)),
+                                                    lambda *_: None, priority=-9,
+                                                    needed=lambda: not self.disposed and generation == self.generation
+                                                    and self._layout_error is None)
             self.changed.emit()
 
     @property
@@ -522,7 +591,7 @@ class Document(QObject):
                 and key not in self.deleting_notes
                 and self.get_note(key) is not None and (job is None or job.state not in ("waiting", "running")))
 
-    def resized(self, key, first, last, selected, on_error):
+    def resized(self, key, quads, selected, on_error):
         if not self.can_resize(key):
             return
         self.resizing_notes.add(key)
@@ -545,7 +614,7 @@ class Document(QObject):
             self.resizing_notes.discard(key)
             on_error()
 
-        self.mutate("resize_highlight", (page, xref, first, last), {page}, moved, failed)
+        self.mutate("resize_highlight", (page, xref, quads), {page}, moved, failed)
 
     def translate_highlights(self, targets, profile, settings, empty_message):
         active = self.jobs.get(targets)
@@ -692,6 +761,7 @@ class Document(QObject):
         self.auto_save.stop()
         self.translation_sources.clear()
         self.detach_all_jobs(cancel=True)
+        self._close_layout_reader()
         self.request("close", (), lambda *_: None, priority=-10)
         if self.quick_open:
             self.store.quick_session.request("document", (self.identifier, "close", ()), lambda *_: None,

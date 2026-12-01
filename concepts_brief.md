@@ -1,3 +1,67 @@
+# PP-DocLayout-S for PDF text exclusions and reading order
+
+* **Author:** mkto3510
+* **Date:** 2026-12-01
+
+## Overview
+
+Use the text layer of academic PDFs for translation and search. Use the local model to
+identify page regions, then repair interleaved horizontal columns while retaining the
+extracted order within each column. Keep the existing vertical reading order.
+
+## Class mapping
+
+| Existing setting | Evidence |
+|---|---|
+| Headers, footers, page numbers | `header`, `footer`, `number`, `header_image`, `footer_image` |
+| Captions | `figure_title`, `table_title`, `chart_title` |
+| Figure labels | PDF lines inside `image` or `chart` |
+| Tables, footnotes, margin notes | `table`, `footnote`, `aside_text` |
+| Displayed equations | `formula` and its matching `formula_number` |
+| Code and algorithms | PDF code rules and `algorithm` |
+| Small or rotated text | PDF rules for lines without a model match |
+| Review line numbers and first-page metadata | PDF rules |
+| PDF artifacts | PDF `/Artifact` marks per glyph |
+| Ruby | Dedicated rule and setting removed |
+
+Text, titles, abstracts, contents, and references are retained. Seal detections are unused.
+
+## Goldfish analysis and decisions
+
+- Drawn order and inferred types serve different consumers. Keep the figure and reference
+  index paths independent. Use the same final line order for selection and page search.
+- Project model regions into the PDF's unrotated coordinates. Cache regions by page
+  and reuse them across selection, search, and exclusion setting changes. Successful
+  empty detection leaves the model-controlled classes unassigned. Report execution
+  failure to the user while continuing with PDF-only exclusions.
+- Use XY-cut to find gaps between columns. Reorder only where extraction repeatedly
+  crosses a confirmed boundary. Keep the established header, footer, and edge-text
+  placement. Test valid native order, interleaving, rotation and CropBox.
+- A full XY-cut sort was set aside to preserve publisher order when it is sound.
+  Falling back to the old layout classifier was set aside to avoid two competing
+  authorities for model-supported exclusions.
+- The first implementation covers local Windows development and evaluation. Windows
+  distribution and changes to link destination resolution are separate.
+
+Model source and label definitions are in the official PaddlePaddle repository.
+[PP-DocLayout-S inference configuration](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/blob/d57ac8cee45e9f07c432e5335870bd04535d2014/inference.yml)
+
+## Local evaluation
+
+On Windows CPU, 12 pages across one English and one Japanese paper completed
+without a model error. The median later-page time for text analysis and selection
+was 63 ms on the previous code and 452 to 520 ms across two runs with the model.
+The first model page took 3.1 to 3.5 s, including initialization.
+
+On page 6 of each paper, manual line labels marked 52 of 120 lines for exclusion.
+The previous rules missed nine of these lines and the model-based flow missed four.
+Both kept all 68 lines marked for retention. The new misses were two caption
+lines from the same Japanese table and two page numbers. This small sample
+does not estimate corpus-wide performance.
+[Vaswani et al. (2023), English sample](https://arxiv.org/abs/1706.03762v7) · [Miyata et al. (2024), Japanese sample](https://doi.org/10.5715/jnlp.31.590)
+
+---
+
 # PDF 解析の汎化 (Paper PDF Viewer)
 
 * **Author:** mkto3510
