@@ -180,6 +180,43 @@ def check_rule_aids(folder):
         engine.close()
 
 
+def check_front_by_model(folder):
+    """A first page without an "Abstract" heading: the model's abstract region marks where the front matter ends."""
+    path = folder / "front.pdf"
+    with mu.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        page.insert_text((100, 80), "A Study of Something Quite Useful", fontsize=18)
+        page.insert_text((100, 120), "Anna Becker, Carl Dietrich and Eva Fischer", fontsize=10)
+        page.insert_text((450, 60), "Check for updates", fontsize=8)
+        for row in range(4):
+            page.insert_text((100, 200 + row * 14),
+                             f"Ordinary abstract sentence number {row} that runs on for a while about a study of faults.", fontsize=10)
+        doc.save(path)
+
+    def detect(page):
+        return (Region("abstract", (90, 188, 520, 260), .9),)
+
+    engine = PdfEngine(folder)
+    try:
+        engine.open(str(path))
+        with patch("paper_reader.pdf_analysis.detect_layout", side_effect=detect):
+            kinds = {line.text: line.kind for line in engine.text(0, quads=False)}
+        assert kinds["Anna Becker, Carl Dietrich and Eva Fischer"] == "front", kinds
+        assert kinds["Check for updates"] == "front", kinds
+        assert kinds["A Study of Something Quite Useful"] == "", kinds
+        assert all(kind == "" for text, kind in kinds.items() if text.startswith("Ordinary abstract")), kinds
+    finally:
+        engine.close()
+    engine = PdfEngine(folder)
+    try:
+        engine.open(str(path))
+        with patch("paper_reader.pdf_analysis.detect_layout", return_value=()):
+            kinds = {line.text: line.kind for line in engine.text(0, quads=False)}
+        assert kinds["Anna Becker, Carl Dietrich and Eva Fischer"] == "", "no abstract found: nothing is front matter"
+    finally:
+        engine.close()
+
+
 if __name__ == "__main__":
     assert set(MODEL_KINDS) == set(LABELS) - {"seal"}
     check_xy_cut()
@@ -188,6 +225,7 @@ if __name__ == "__main__":
         folder = Path(temporary)
         check_engine(folder)
         check_rule_aids(folder)
+        check_front_by_model(folder)
         settings = folder / "settings.json"
         settings.write_text('{"rules":{"ruby":false,"table":false}}', encoding="utf-8")
         rules = load_preferences(settings)["rules"]
