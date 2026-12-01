@@ -26,9 +26,9 @@ def fixture(path):
             page = pdf.new_page(width=600, height=700)
             if number == 0:
                 page.insert_text((60, 140), "The first editable highlight has extra text.")
-                page.insert_text((60, 655), "The paper reports inter-")
+                page.insert_text((60, 550), "The paper reports inter-")
             else:
-                page.insert_text((60, 55), "national results for this study." if number == 1 else "Another page.")
+                page.insert_text((60, 88), "national results for this study." if number == 1 else "Another page.")
                 page.insert_text((60, 150), "The first editable highlight has extra text.")
                 for y in (95, 108, 123, 138, 153, 168):
                     page.insert_text((325, y), "Right column, independent content.")

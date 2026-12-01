@@ -9,7 +9,10 @@ import sys
 def collect(output: Path) -> None:
     notices = output / "LICENSES"
     notices.mkdir(exist_ok=True)
-    for name in ("PyMuPDF", "PySide6-Essentials", "shiboken6", "PyInstaller", "pypdf"):
+    for name in ("PyMuPDF", "PySide6-Essentials", "shiboken6", "PyInstaller", "pypdf",
+                 "paddlepaddle", "numpy", "opencv-contrib-python", "opt-einsum", "protobuf",
+                 "httpx", "httpcore", "anyio", "h11", "idna", "certifi", "typing-extensions",
+                 "networkx", "safetensors", "pillow", "setuptools", "packaging"):
         for file in distribution(name).files:
             filename = file.name.lower()
             if "licenses" in file.parts or filename.startswith(("license", "copying", "notice", "copyright")):

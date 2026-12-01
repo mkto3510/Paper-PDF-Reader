@@ -111,7 +111,8 @@ def check_engine(path):
                 pass
             position, reference = marker("Smith and Jones, 2024a")
             assert engine.reference_targets(position, reference.keys)[0].label.startswith("[1]")
-        lines = engine.text(0)
+        # This fixture checks the caption-label rules used for link navigation.
+        lines = engine.analysis.text(0, navigation=True)
         first = next(i for i, line in enumerate(lines) if line.text.startswith("Figure 2.6 shows"))
         last = next(i for i, line in enumerate(lines) if line.text.startswith("A later line"))
         result = select({0: lines}, (0, first, 0), (0, last, len(lines[last].glyphs) - 1), origin="")

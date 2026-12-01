@@ -10,11 +10,12 @@ from statistics import median
 import unicodedata
 
 from .captions import classify_captions
+from .doclayout import LABELS as LAYOUT_LABELS
 from .selection import bounds, edge_band, furniture_key
 
 
 RULES = ("furniture", "caption", "small", "figure", "table", "footnote",
-         "margin", "equation", "code", "ruby", "line_number", "artifact", "front")
+         "margin", "equation", "code", "line_number", "artifact", "front")
 DEFAULT_RULES = {rule: True for rule in RULES} | {"edge_band": 12, "small_text": 6}
 LABELS = {
     "body": ("本文", "Body text"),
@@ -24,7 +25,7 @@ LABELS = {
     "figure": ("図の中の文字", "Figure labels"), "table": ("表", "Tables"),
     "footnote": ("脚注", "Footnotes"), "margin": ("余白注", "Margin notes"),
     "equation": ("別行立ての数式", "Displayed equations"),
-    "code": ("コード・アルゴリズム", "Code and algorithms"), "ruby": ("ルビ", "Ruby"),
+    "code": ("コード・アルゴリズム", "Code and algorithms"),
     "line_number": ("査読用行番号", "Line numbers"), "artifact": ("装飾タグ", "PDF artifacts"),
     "front": ("著者・所属・受理日・著作権", "Authors, affiliations, dates and copyright"),
 }
@@ -262,10 +263,95 @@ def _mark_front_notes(lines, result, width, height, size):
             result[id(line)] = replace(line, kind="front")
 
 
-def classify(lines, width, height, neighbours, evidence, options, regions=(), first_page=False):
-    if not lines:
-        return ()
-    edge_fraction = options["edge_band"] / 100
+def _review_numbers(lines, width, height, edge_fraction, body):
+    left = min((line.box[0] for line in body), default=0)
+    right = max((line.box[2] for line in body), default=width)
+    numeric = defaultdict(list)
+    for line in lines:
+        if number := NUMBER.fullmatch(line.text.strip()):
+            if not edge_band(line, height, edge_fraction) and (line.box[2] <= left + 6 or line.box[0] >= right - 6
+                     or all(overlap(line.box, b.box) == 0 for b in body)):
+                numeric[round(line.box[0] / 3)].append((line, int(number[1])))
+    numbers = set()
+    for column in numeric.values():
+        column.sort(key=lambda item: item[0].box[1])
+        if len(column) >= 4:
+            step = column[1][1] - column[0][1]
+            if step in (1, 5) and all(b[1] - a[1] == step for a, b in zip(column, column[1:])):
+                numbers.update(id(line) for line, _ in column)
+    return numbers
+
+
+def _code_lines(lines, boxes):
+    code = set()
+    for region in boxes:
+        enclosed = [line for line in lines if inside(line.box, region)]
+        if len(enclosed) >= 2 and sum(bool(CODE.search(line.text)) for line in enclosed) >= 2:
+            code.update(id(line) for line in enclosed)
+    return code
+
+
+MODEL_KINDS = {
+    "header": "furniture", "footer": "furniture", "number": "furniture",
+    "header_image": "furniture", "footer_image": "furniture",
+    "figure_title": "caption", "table_title": "caption", "chart_title": "caption",
+    "image": "figure", "chart": "figure", "table": "table", "footnote": "footnote",
+    "aside_text": "margin", "formula": "equation", "formula_number": "equation",
+    "algorithm": "code",
+    "text": "", "abstract": "", "doc_title": "", "paragraph_title": "",
+    "content": "", "reference": "",
+}
+MODEL_LABEL_ORDER = {label: index for index, label in enumerate(LAYOUT_LABELS)}
+
+
+def _matching_region(line, detections):
+    x0, y0, x1, y1 = line.box
+    center = (x0 + x1) / 2, (y0 + y1) / 2
+    size = area(line.box)
+    if size <= 0:
+        return None
+    candidates = []
+    for region in detections:
+        left, top, right, bottom = region.box
+        if region.label not in MODEL_KINDS or not (left <= center[0] <= right and top <= center[1] <= bottom):
+            continue
+        coverage = overlap(line.box, region.box) / size
+        # The current checkbox covers displayed formulas. A partial inline
+        # match must not classify the surrounding prose as a formula.
+        if coverage >= .5 and (region.label != "formula" or
+                               (left <= x0 + line.size * .5 and right >= x1 - line.size * .5)):
+            candidates.append((coverage, region))
+    # A caption inside a figure/table box is its own region.
+    if any(MODEL_KINDS[region.label] == "caption" for _, region in candidates):
+        candidates = [(fraction, region) for fraction, region in candidates
+                      if MODEL_KINDS[region.label] not in ("figure", "table")]
+    return max(candidates, key=lambda item: (item[0], item[1].score, -MODEL_LABEL_ORDER[item[1].label]),
+               default=(0, None))[1]
+
+
+def _number_has_formula(number, equations):
+    x0, y0, x1, y1 = number.box
+    middle = (y0 + y1) / 2
+    return sum(region.box[1] <= middle <= region.box[3]
+               and (region.box[2] <= x0 or x1 <= region.box[0]) for region in equations) == 1
+
+
+def _small_line(line, local_size, vertical_body, options, earlier_body, width, prose):
+    if line.horizontal != vertical_body and line.size >= local_size * (1 - options["small_text"] / 100):
+        return False
+    if line.horizontal != vertical_body and line.size >= local_size * .79 and any(
+        abs(line.box[0] - above.box[0]) < local_size * 1.5
+        and -local_size * .35 <= line.box[1] - above.box[3] <= local_size * .6
+        and (line.paragraph == above.paragraph
+             or (not re.search(r"[.!?][\"'”’\)\]]?$", above.text.rstrip())
+                 and above.box[2] - above.box[0] >= .23 * width))
+        for above in reversed(earlier_body)
+    ):
+        return False
+    return line.horizontal == vertical_body or id(line) not in prose
+
+
+def _body_scale(lines, height, edge_fraction):
     vertical = sum(len(line.glyphs) for line in lines if not line.horizontal)
     vertical_body = vertical > sum(len(line.glyphs) for line in lines) / 2
     main = [line for line in lines if line.horizontal != vertical_body and not edge_band(line, height, edge_fraction)]
@@ -273,23 +359,81 @@ def classify(lines, width, height, neighbours, evidence, options, regions=(), fi
     for line in main:
         sizes[round(line.size, 1)] += len(line.glyphs)
     size = sizes.most_common(1)[0][0] if sizes else median(line.size for line in lines)
-    # A journal can use larger type for the abstract than for the entire main text.
-    # Estimate the type size in each geometric region from nearby prose, not math or labels.
-    _, caption_ids, body_ids = classify_captions(lines, regions, evidence, width, height)
-    line_sizes, prose = {}, set(body_ids)
+    return main, vertical_body, size
+
+
+def _regional_prose(regions, width, height, edge_fraction, vertical_body, excluded):
+    # A journal can use larger type for the abstract than for the main text.
+    local_sizes, prose = {}, set()
     for region in regions:
         regular = [line for line in region if line.horizontal != vertical_body
                    and line.box[2] - line.box[0] >= width * .23
-                   and not edge_band(line, height, edge_fraction) and id(line) not in caption_ids]
-        if not regular:
-            continue
-        for line in region:
-            nearby = sorted(regular, key=lambda other: abs(line.box[1] - other.box[1]))[:7]
-            if len(nearby) >= 2:
-                line_sizes[id(line)] = median(other.size for other in nearby)
+                   and not edge_band(line, height, edge_fraction) and id(line) not in excluded]
         paragraphs = {line.paragraph for line in regular
                       if len(ENGLISH_WORD.findall(line.text)) >= 4 or len(CJK_WORD.findall(line.text)) >= 8}
         prose.update(id(line) for line in region if line.paragraph in paragraphs)
+        if len(regular) >= 2:
+            for line in region:
+                nearby = sorted(regular, key=lambda other: abs(line.box[1] - other.box[1]))[:7]
+                local_sizes[id(line)] = median(other.size for other in nearby)
+    return local_sizes, prose
+
+
+def classify_layout(lines, width, height, evidence, options, detections, regions, first_page=False):
+    """Assign PDF-only exclusions first, then model classes, then the size rule.
+
+    The returned match labels travel with the lines for reading-order evidence.
+    A body match and an unmatched line both have an empty kind.
+    """
+    if not lines:
+        return (), {}
+    edge_fraction = options["edge_band"] / 100
+    main, vertical_body, size = _body_scale(lines, height, edge_fraction)
+    regular = [line for line in main if line.box[2] - line.box[0] >= width * .24
+               and size * .9 <= line.size <= size * 1.12]
+    numbers = _review_numbers(lines, width, height, edge_fraction, regular)
+    code = _code_lines(lines, evidence[2])
+    result = {id(line): replace(line, kind="line_number" if id(line) in numbers else "code" if id(line) in code else "")
+              for line in lines}
+    if first_page:
+        _mark_front_matter(lines, result, size, set())
+        _mark_front_notes(lines, result, width, height, size)
+
+    matches = {id(line): _matching_region(line, detections) for line in lines if not result[id(line)].kind}
+    equations = {match for match in matches.values() if match is not None and match.label == "formula"}
+    for line in lines:
+        key = id(line)
+        if (match := matches.get(key)) is not None:
+            if match.label == "formula_number" and not _number_has_formula(match, equations):
+                matches[key] = None
+                continue
+            result[key] = replace(line, kind=MODEL_KINDS[match.label])
+
+    excluded = {key for key, line in result.items() if line.kind}
+    local_sizes, prose = _regional_prose(regions, width, height, edge_fraction, vertical_body, excluded)
+    earlier_body = []
+    for line in sorted(lines, key=lambda value: (value.box[1], value.box[0])):
+        key = id(line)
+        if not result[key].kind:
+            if matches[key] is None and _small_line(line, local_sizes.get(key, size), vertical_body,
+                                                   options, earlier_body, width, prose):
+                result[key] = replace(line, kind="small")
+            else:
+                earlier_body.append(line)
+    labels = {id(result[key]): match.label for key, match in matches.items() if match is not None}
+    return tuple(result[id(line)] for line in lines), labels
+
+
+def classify(lines, width, height, neighbours, evidence, options, regions=(), first_page=False):
+    if not lines:
+        return ()
+    edge_fraction = options["edge_band"] / 100
+    main, vertical_body, size = _body_scale(lines, height, edge_fraction)
+    # A journal can use larger type for the abstract than for the entire main text.
+    # Estimate the type size in each geometric region from nearby prose, not math or labels.
+    _, caption_ids, body_ids = classify_captions(lines, regions, evidence, width, height)
+    line_sizes, prose = _regional_prose(regions, width, height, edge_fraction, vertical_body, caption_ids)
+    prose.update(body_ids)
     body = [line for line in main if line.box[2] - line.box[0] >= width * .24
             and line_sizes.get(id(line), size) * .9 <= line.size <= line_sizes.get(id(line), size) * 1.12]
     left = min((line.box[0] for line in body), default=0)
@@ -358,24 +502,8 @@ def classify(lines, width, height, neighbours, evidence, options, regions=(), fi
                                 or (any(rule[1] < y and y - rule[1] < 58 for rule in rules)
                                     and any(rule[1] > y and rule[1] - y < 58 for rule in rules))):
             table_cells.update(id(line) for line in short)
-    numeric = defaultdict(list)
-    for line in lines:
-        if number := NUMBER.fullmatch(line.text.strip()):
-            if not edge_band(line, height, edge_fraction) and (line.box[2] <= left + 6 or line.box[0] >= right - 6
-                     or all(overlap(line.box, b.box) == 0 for b in body)):
-                numeric[round(line.box[0] / 3)].append((line, int(number[1])))
-    numbers = set()
-    for column in numeric.values():
-        column.sort(key=lambda item: item[0].box[1])
-        if len(column) >= 4:
-            step = column[1][1] - column[0][1]
-            if step in (1, 5) and all(b[1] - a[1] == step for a, b in zip(column, column[1:])):
-                numbers.update(id(line) for line, _ in column)
-    code = set()
-    for region in boxes:
-        enclosed = [line for line in lines if inside(line.box, region)]
-        if len(enclosed) >= 2 and sum(bool(CODE.search(line.text)) for line in enclosed) >= 2:
-            code.update(id(line) for line in enclosed)
+    numbers = _review_numbers(lines, width, height, edge_fraction, body)
+    code = _code_lines(lines, boxes)
     ordered = sorted(lines, key=lambda line: (line.box[1], line.box[0]))
     equation = None
     result = {}
@@ -402,10 +530,6 @@ def classify(lines, width, height, neighbours, evidence, options, regions=(), fi
             kind = "table"
         elif any(inside(line.box, region) for region in figures):
             kind = "figure"
-        elif line.size < size * .72 and len(text) <= 32 and re.fullmatch(r"[\u3040-\u30ff]+", text) \
-                and any(0 <= other.box[1] - line.box[3] <= size * .85 and
-                        min(other.box[2], line.box[2]) > max(other.box[0], line.box[0]) for other in main):
-            kind = "ruby"
         elif line.size < size * .96 and any(
                 0 <= line.box[1] - rule[3] < 70 and rule[0] - 8 <= line.box[0] <= rule[2] + size
                 for rule in footnotes):
@@ -417,17 +541,8 @@ def classify(lines, width, height, neighbours, evidence, options, regions=(), fi
               0 <= line.box[1] - equation.box[3] < size * .75 and abs(line.box[0] - equation.box[0]) < size * 2
               and not ENGLISH_WORD.search(text) and not CJK_WORD.search(text)):
             kind, equation = "equation", line
-        elif line.horizontal == vertical_body or line.size < local_size * (1 - options["small_text"] / 100):
-            # A wrapped final word can have a smaller mean size due to a note marker.
-            continuation = line.horizontal != vertical_body and line.size >= local_size * .79 and any(
-                abs(line.box[0] - above.box[0]) < local_size * 1.5
-                and -local_size * .35 <= line.box[1] - above.box[3] <= local_size * .6
-                and (line.paragraph == above.paragraph
-                     or (not re.search(r"[.!?][\"'”’)\]]?$", above.text.rstrip())
-                         and above.box[2] - above.box[0] >= width * .23))
-                for above in reversed(body_lines))
-            if not continuation and (line.horizontal == vertical_body or id(line) not in prose):
-                kind = "small"
+        elif _small_line(line, local_size, vertical_body, options, body_lines, width, prose):
+            kind = "small"
         if not kind and line.horizontal and id(line) not in body_ids and symbols_only(text):
             kind, equation = "equation", line
         result[id(line)] = replace(line, kind=kind)

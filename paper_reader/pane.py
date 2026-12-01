@@ -645,9 +645,14 @@ class DocumentPane(QWidget):
         else:
             show(None)
 
-    def with_selection(self, callback):
+    def with_selection(self, callback, *, report_layout=False):
         def apply(choices):
             if choices[1].source:
+                if report_layout and (failed := choices[0].layout_failed_pages):
+                    pages = ", ".join(str(page + 1) for page in failed)
+                    self.message.emit(self.t(
+                        f"ページ {pages} のレイアウトを認識できなかったため，モデルによる除外を省略しました。",
+                        f"Layout detection was unavailable for pages {pages}. Model-based exclusions were skipped."))
                 callback(choices)
             else:
                 self.message.emit(self.t("選択範囲に文字情報がありません。", "No text in the selection."))
@@ -668,7 +673,8 @@ class DocumentPane(QWidget):
 
     def translate_selection(self, point=None, color=None):
         chosen = color or self.last_color
-        self.with_selection(lambda choices: self.open_translation(choices=choices, point=point, color=chosen))
+        self.with_selection(lambda choices: self.open_translation(choices=choices, point=point, color=chosen),
+                            report_layout=True)
 
     def highlight_selection(self, color=None):
         chosen = color or self.last_color
@@ -724,7 +730,7 @@ class DocumentPane(QWidget):
 
             doc.add_highlight(selection.quads, selected_color, on_success=created)
 
-        self.with_selection(translate)
+        self.with_selection(translate, report_layout=True)
 
     def show_sidebar(self, name, shown):
         child = getattr(self, name)

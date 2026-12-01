@@ -9,6 +9,10 @@
 - Python 3.12.14（PSF ライセンス）。[CPython のソースコード](https://github.com/python/cpython/tree/v3.12.14)
 - PyInstaller 6.22.3 のブートローダー（GPL-2.0-or-later、PyInstaller の例外付き）。[PyInstaller のソースコード](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3)
 - pypdf 7.1.1（BSD-3-Clause）。[pypdf のソースコード](https://github.com/py-pdf/pypdf/tree/7.1.1)
+- PP-DocLayout-S（Apache-2.0）。[同梱する公式モデルのリビジョン](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/tree/d57ac8cee45e9f07c432e5335870bd04535d2014)。ライセンス本文は `LICENSES/paddlepaddle/LICENSE` を参照してください。
+- PaddlePaddle 3.3.1（Apache-2.0）。[PaddlePaddle のソースコード](https://github.com/PaddlePaddle/Paddle/tree/v3.3.1)
+- NumPy 2.3.5（BSD-3-Clause）。[NumPy のソースコード](https://github.com/numpy/numpy/tree/v2.3.5)
+- OpenCV 4.10.0.84（Apache-2.0）。[配布パッケージのソースコード](https://github.com/opencv/opencv-python/tree/84)
 - PDF.js 6.5.438 の SVG アイコン（Apache-2.0）。[ビューアの元のアイコン](https://github.com/mozilla/pdf.js/tree/v6.5.438/web/images)
 - Inno Setup 7（インストーラーのみ）。[Inno Setup のソースコード](https://github.com/jrsoftware/issrc)
 

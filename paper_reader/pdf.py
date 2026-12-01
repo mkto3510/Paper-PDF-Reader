@@ -70,7 +70,8 @@ class PdfEngine:
             self.state_ids = count(1)
             self.saved_revision = 0
             self.analysis.attach(doc)
-            return {"pages": pages, "outline": outline, "name": path.name, "signature": stamp}
+            return {"pages": pages, "outline": outline, "name": path.name, "signature": stamp,
+                    "snapshot": str(snapshot)}
         finally:
             if self.temp != snapshot:
                 if doc is not None:
@@ -528,7 +529,12 @@ class PdfEngine:
                 page.insert_text((285, 810), str(index + 1))
             sample.save(source)
         self.open(str(source))
-        pages = {index: self.text(index) for index in range(3)}
+        for index in range(3):
+            self.text(index)
+            assert index not in self.analysis.layout_failures, "Local PP-DocLayout-S inference failed."
+        assert any(self.analysis.layout_cache.values()), "PP-DocLayout-S returned no regions on the sample."
+        assert self.search(0, "Left column", False, False, False), "The analyzed text was not searchable."
+        pages = {index: self.analysis.text(index, navigation=True) for index in range(3)}
         assert all(page[0].kind for page in pages.values()), 'Running headers were not detected.'
         assert pages[0][5].text.startswith("Left column") and pages[0][6].text.startswith("Right column"), "Column order differs."
         selection = select(pages, (0, 1, 0), (2, 10, 18))

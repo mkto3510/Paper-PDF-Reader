@@ -1,2 +1,2 @@
--r requirements.txt
+-r requirements-layout.txt
 PyInstaller==6.22.3
