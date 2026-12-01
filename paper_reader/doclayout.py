@@ -7,8 +7,10 @@ from hashlib import file_digest
 from math import isfinite
 from pathlib import Path
 from threading import Lock
+from contextlib import contextmanager
 import logging
 import os
+import subprocess
 
 import pymupdf as mu
 
@@ -49,6 +51,28 @@ def model_directory() -> Path:
     return root / "data" / "models" / "pp-doclayout-s"
 
 
+@contextmanager
+def _hidden_child_windows():
+    """Keep the console programs that paddle starts while it loads from flashing a window.
+
+    Importing paddle runs `where nvcc` and `where ccache`. A build without a console of its own gives each of
+    them a console window that is visible for a moment, right after a PDF is opened."""
+    if os.name != "nt":
+        yield
+        return
+    original = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        original(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = init
+    try:
+        yield
+    finally:
+        subprocess.Popen.__init__ = original
+
+
 def _local_predictor():
     folder = model_directory().resolve()
     for name, expected in MODEL_FILES.items():
@@ -56,7 +80,8 @@ def _local_predictor():
             digest = file_digest(file, "sha256").hexdigest()
         if digest != expected:
             raise ValueError(f"Unexpected SHA-256 for {name}")
-    from paddle.inference import Config, create_predictor
+    with _hidden_child_windows():
+        from paddle.inference import Config, create_predictor
 
     config = Config(str(folder / "inference.json"), str(folder / "inference.pdiparams"))
     config.disable_gpu()
@@ -67,7 +92,8 @@ def _local_predictor():
     config.enable_memory_optim()
     # This export's PIR attributes are unsupported by the Windows oneDNN path.
     config.disable_mkldnn()
-    predictor = create_predictor(config)
+    with _hidden_child_windows():
+        predictor = create_predictor(config)
     if (set(predictor.get_input_names()) != {"image", "scale_factor"}
             or predictor.get_output_names() != ["fetch_name_0", "fetch_name_1"]):
         raise ValueError("Unexpected PP-DocLayout-S model inputs or outputs")

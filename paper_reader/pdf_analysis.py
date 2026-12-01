@@ -500,18 +500,19 @@ class PdfAnalysis:
         regions = reading_regions(lines, width)
         evidence = self._page_evidence(index, page)
         labels = {}
+        # Text that repeats at the same place on the pages around this one is a running head or foot.
+        neighbours = set()
+        if any(edge_band(line, height, band) for line in lines):
+            for near in range(max(0, index - 3), min(self.doc.page_count, index + 4)):
+                if near != index:
+                    neighbours.update(self._page_layout(near).edges)
         if navigation:
             # Link detection retains its own text classifications and order.
-            neighbours = set()
-            if any(edge_band(line, height, band) for line in lines):
-                for near in range(max(0, index - 3), min(self.doc.page_count, index + 4)):
-                    if near != index:
-                        neighbours.update(self._page_layout(near).edges)
             classified = classify(lines, width, height, neighbours, evidence, self.options, regions, first_page=index == 0)
         else:
             detections = self._layout_detections(index, page)
             classified, labels = classify_layout(lines, width, height, evidence, self.options,
-                                                 detections, regions, first_page=index == 0)
+                                                 detections, regions, first_page=index == 0, neighbours=neighbours)
         leading, content, trailing = [], [], []
         horizontal_body = sum(len(line.glyphs) for line in classified if line.horizontal) > sum(
             len(line.glyphs) for line in classified if not line.horizontal)
@@ -532,7 +533,7 @@ class PdfAnalysis:
                 content.append(line)
             elif labels.get(id(line)) in ("header", "header_image") or (
                 labels.get(id(line)) not in ("footer", "footer_image") and
-                (edge_band(line, height, band) < 0 or
+                (edge_band(line, height, band) < 0 or edge_band(line, height, self.options.get("edge_cut", 0) / 100) < 0 or
                  (labels.get(id(line)) == "number" and (line.box[1] + line.box[3]) / 2 < height / 2))
             ):
                 leading.append(line)

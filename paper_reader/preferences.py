@@ -60,7 +60,7 @@ def load_preferences(path):
     rules = settings["rules"]
     settings["rules"] = {key: rules[key] if type(rules.get(key)) is type(default) else default
                          for key, default in DEFAULT_RULES.items()}
-    for key, low, high in (("edge_band", 3, 25), ("small_text", 2, 30)):
+    for key, low, high in (("edge_band", 3, 25), ("small_text", 2, 30), ("edge_cut", 0, 15)):
         settings["rules"][key] = bounded(settings["rules"][key], DEFAULT_RULES[key], low, high)
 
     profiles = {}
