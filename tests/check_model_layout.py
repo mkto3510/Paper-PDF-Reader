@@ -81,7 +81,7 @@ def check_engine(folder):
         page = doc.new_page(width=600, height=800)
         page.insert_text((100, 150), "This line remains when the model cannot run.")
         page = doc.new_page(width=600, height=800)
-        page.insert_text((100, 150), "Table 2. A valid empty detection leaves this line in the text.")
+        page.insert_text((100, 150), "A valid empty detection leaves this line in the text.")
         page = doc.new_page(width=600, height=800)
         for x, text in ((200, "Left column"), (350, "Middle column"), (470, "Right column")):
             page.insert_text((x, 220), text, rotate=90)
@@ -122,13 +122,60 @@ def check_engine(folder):
             bad = engine.selection_page(1, (1, 0, 0), (1, 999, 999), "")[0]
             empty = engine.selection_page(2, (2, 0, 0), (2, 999, 999), "")[0]
             assert bad.layout_failed_pages == (1,) and "cannot run" in bad.source
-            assert not empty.layout_failed_pages and empty.source.startswith("Table 2")
+            assert not empty.layout_failed_pages and empty.source.startswith("A valid empty")
             assert join_selections([bad, empty]).layout_failed_pages == (1,)
             assert model.call_count == 3
             assert [line.text for line in engine.text(3)] == ["Right column", "Middle column", "Left column"]
             assert [line.text for line in engine.text(3)] == [
                 line.text for line in engine.analysis.text(3, navigation=True)
             ]
+    finally:
+        engine.close()
+
+
+def check_rule_aids(folder):
+    """Rules back up the model: the page edge, text repeated at the page edge, and paragraphs that open with a label."""
+    path = folder / "rules.pdf"
+    with mu.open() as doc:
+        for number in range(5):
+            page = doc.new_page(width=600, height=800)
+            page.insert_text((100, 80), f"Journal of Tests {number + 10}", fontsize=10)   # repeats, 9% from the top
+            if number != 2:
+                continue
+            page.insert_text((100, 22), "Odd running head the model missed", fontsize=10)  # inside the 4% edge band
+            page.insert_text((100, 790), "Odd footer", fontsize=10)
+            for y, text in ((200, "The first body paragraph of this page is ordinary prose that fills one line."),
+                            (212, "It goes on for a second line so that a paragraph has an interior."),
+                            (260, "Figure 3. A caption that the model did not find and that wraps onto"),
+                            (272, "a second line of the same block."),
+                            (320, "Figure 4. A caption whose first line the model found and whose end"),
+                            (332, "it did not, so the model decides where it stops."),
+                            (380, "Back to ordinary prose after the figures, which stays in the text.")):
+                page.insert_text((100, y), text, fontsize=10)
+        doc.save(path)
+
+    def detect(page):
+        if page.number != 2:
+            return ()
+        return (Region("figure_title", (90, 308, 520, 322), .9),)
+
+    engine = PdfEngine(folder)
+    try:
+        engine.open(str(path))
+        with patch("paper_reader.pdf_analysis.detect_layout", side_effect=detect):
+            kinds = {line.text: line.kind for line in engine.text(2, quads=False)}
+        assert kinds["Odd running head the model missed"] == "furniture", kinds
+        assert kinds["Odd footer"] == "furniture", kinds
+        assert kinds["Journal of Tests 12"] == "furniture", kinds                 # repeats on the pages around
+        assert kinds["The first body paragraph of this page is ordinary prose that fills one line."] == ""
+        assert kinds["Figure 3. A caption that the model did not find and that wraps onto"] == "caption", kinds
+        assert kinds["a second line of the same block."] == "caption", kinds
+        assert kinds["Figure 4. A caption whose first line the model found and whose end"] == "caption", kinds
+        assert kinds["it did not, so the model decides where it stops."] == "", kinds   # the model's extent is kept
+        assert kinds["Back to ordinary prose after the figures, which stays in the text."] == "", kinds
+        engine.update_rules(dict(DEFAULT_RULES, edge_cut=0))
+        with patch("paper_reader.pdf_analysis.detect_layout", side_effect=detect):
+            assert {line.text: line.kind for line in engine.text(2, quads=False)}["Odd footer"] == "", "edge_cut=0 turns it off"
     finally:
         engine.close()
 
@@ -140,6 +187,7 @@ if __name__ == "__main__":
     with TemporaryDirectory() as temporary:
         folder = Path(temporary)
         check_engine(folder)
+        check_rule_aids(folder)
         settings = folder / "settings.json"
         settings.write_text('{"rules":{"ruby":false,"table":false}}', encoding="utf-8")
         rules = load_preferences(settings)["rules"]

@@ -13,8 +13,8 @@ extracted order within each column. Keep the existing vertical reading order.
 
 | Existing setting | Evidence |
 |---|---|
-| Headers, footers, page numbers | `header`, `footer`, `number`, `header_image`, `footer_image` |
-| Captions | `figure_title`, `table_title`, `chart_title` |
+| Headers, footers, page numbers | `header`, `footer`, `number`, `header_image`, `footer_image`; rules: lines wholly in the top/bottom `edge_cut` band (4%), page numbers, top-band DOI lines, text repeated at the same edge position on nearby pages |
+| Captions | `figure_title`, `table_title`, `chart_title`; rule: a paragraph that opens with a label ("Figure 3.", "Table 2") when the model did not mark its first line; the model decides the extent when it did |
 | Figure labels | PDF lines inside `image` or `chart` |
 | Tables, footnotes, margin notes | `table`, `footnote`, `aside_text` |
 | Displayed equations | `formula` and its matching `formula_number` |

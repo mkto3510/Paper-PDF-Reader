@@ -14,9 +14,11 @@ from .doclayout import LABELS as LAYOUT_LABELS
 from .selection import bounds, edge_band, furniture_key
 
 
+# Page-edge band (percent of the page height at the top and the bottom) whose lines are always furniture.
+EDGE_CUT = 4
 RULES = ("furniture", "caption", "small", "figure", "table", "footnote",
          "margin", "equation", "code", "line_number", "artifact", "front")
-DEFAULT_RULES = {rule: True for rule in RULES} | {"edge_band": 12, "small_text": 6}
+DEFAULT_RULES = {rule: True for rule in RULES} | {"edge_band": 12, "small_text": 6, "edge_cut": EDGE_CUT}
 LABELS = {
     "body": ("本文", "Body text"),
     "furniture": ("ヘッダー・フッター・ページ番号", "Headers, footers and page numbers"),
@@ -379,7 +381,61 @@ def _regional_prose(regions, width, height, edge_fraction, vertical_body, exclud
     return local_sizes, prose
 
 
-def classify_layout(lines, width, height, evidence, options, detections, regions, first_page=False):
+def _mark_edge_band(lines, result, height, vertical_body, fraction):
+    """A line that lies wholly in the top or bottom edge band is furniture whatever the model or the text says.
+
+    Rules and the model both miss running heads and footers that have odd type or sit beside a logo; a band at the
+    page edge holds no body text in the layouts this viewer reads. Only lines that are still body are taken, so a
+    more specific kind (a caption, a figure label) is kept."""
+    if fraction <= 0 or vertical_body:
+        return
+    for line in lines:
+        key = id(line)
+        if not result[key].kind and line.horizontal and edge_band(line, height, fraction):
+            result[key] = replace(line, kind="furniture")
+
+
+DOI_LINE = re.compile(r"(?:https?://doi\.org/|doi\s*:\s*)\S+", re.I)
+LETTERS = re.compile(r"[^\W\d_]")
+
+
+def _mark_page_furniture(lines, result, height, vertical_body, fraction, neighbours):
+    """In the wider edge band, a bare page number, a DOI line at the top, and text that repeats at the same place on the
+    pages around this one (digits ignored: "13 of 23") are furniture: the rules the model is added to.
+
+    A DOI at the foot of a page is not taken, because it is usually the last line of a reference entry, and a repeat
+    needs two letters, so that a short tail such as "2751-2769." of a reference is not a running foot."""
+    if vertical_body:
+        return
+    for line in lines:
+        key = id(line)
+        if result[key].kind or not line.horizontal or not (side := edge_band(line, height, fraction)):
+            continue
+        text = line.text.strip()
+        repeated = len(LETTERS.findall(text)) >= 2 and _similar_edge(line, side, furniture_key(text), neighbours, height)
+        if NUMBER.fullmatch(text) or (side < 0 and DOI_LINE.fullmatch(text)) or repeated:
+            result[key] = replace(line, kind="furniture")
+
+
+def _mark_caption_starts(lines, result, width, height, evidence, regions):
+    """Paragraphs that open with a label such as "Figure 3." or "Table 2" are captions, as in the earlier rule set.
+
+    The label rule says where a caption starts. Where the model has marked that first line as a caption, the model's
+    region decides how far the caption goes and the label rule adds nothing. Where it has not, the label rule's own
+    reach (the lines that keep the caption's block, type size and indent) is used."""
+    groups, caption_ids, _ = classify_captions(lines, regions, evidence, width, height)
+    for group in groups:
+        members = sorted((line for line in lines if id(line) in caption_ids and inside(line.box, group.box)),
+                         key=lambda line: (line.box[1], line.box[0]))
+        if members and result[id(members[0])].kind == "caption":
+            continue  # the model found where this caption starts, so it decides how far the caption goes
+        for line in members:
+            if not result[id(line)].kind:
+                result[id(line)] = replace(line, kind="caption")
+
+
+def classify_layout(lines, width, height, evidence, options, detections, regions, first_page=False,
+                    neighbours=frozenset()):
     """Assign PDF-only exclusions first, then model classes, then the size rule.
 
     The returned match labels travel with the lines for reading-order evidence.
@@ -408,6 +464,10 @@ def classify_layout(lines, width, height, evidence, options, detections, regions
                 matches[key] = None
                 continue
             result[key] = replace(line, kind=MODEL_KINDS[match.label])
+
+    _mark_edge_band(lines, result, height, vertical_body, options.get("edge_cut", 0) / 100)
+    _mark_page_furniture(lines, result, height, vertical_body, edge_fraction, neighbours)
+    _mark_caption_starts(lines, result, width, height, evidence, regions)
 
     excluded = {key for key, line in result.items() if line.kind}
     local_sizes, prose = _regional_prose(regions, width, height, edge_fraction, vertical_body, excluded)

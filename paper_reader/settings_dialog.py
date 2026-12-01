@@ -91,9 +91,12 @@ class SettingsDialog(QDialog):
             self.checks[key] = item
         self.edge_range = spin(3, 25, self.data["rules"]["edge_band"])
         self.small_size = spin(2, 30, self.data["rules"]["small_text"])
+        self.edge_cut = spin(0, 15, self.data["rules"]["edge_cut"])
+        self.edge_cut.setSuffix("%")
         self.edge_range.setSuffix("%")
         self.small_size.setSuffix("%")
         rules.addRow(t("ヘッダー・フッターを探す範囲", "Header/footer detection range"), self.edge_range)
+        rules.addRow(t("無条件で除外する上下の端", "Top and bottom edge always excluded (0% = off)"), self.edge_cut)
         rules.addRow(t("本文より小さい文字の差", "Small-text size difference"), self.small_size)
         scroller = QScrollArea()
         scroller.setWidgetResizable(True)
@@ -378,7 +381,8 @@ class SettingsDialog(QDialog):
                     autoSave=self.auto_save.isChecked(), opacity=self.opacity.value())
         data.update({key: field.text().strip() for key, field in self.languages.items()})
         data["rules"] = {key: field.isChecked() for key, field in self.checks.items()}
-        data["rules"].update(edge_band=self.edge_range.value(), small_text=self.small_size.value())
+        data["rules"].update(edge_band=self.edge_range.value(), small_text=self.small_size.value(),
+                             edge_cut=self.edge_cut.value())
         # Font sizes: a row changed here is written; any other row keeps the latest saved value, so a
         # save from another window is not undone.
         for area in fonts.AREAS:
