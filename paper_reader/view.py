@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
 from math import ceil
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QTextBoundaryFinder, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication
 from shiboken6 import isValid
 
-from .selection import glyph_spot, join_selections, nearest, select
+from .selection import glyph_spot, join_selections, line_run, nearest, past_middle, select, word_bounds
 from .tile_cache import TileCache
 from .viewport_layout import ACTUAL_SIZE, MARGIN, MAX_SCALE, MIN_SCALE, layout_pages, page_transform
 
@@ -23,19 +23,6 @@ DRAG_DISTANCE = 4
 def tile_image(result):
     width, height, stride, x, y, pixels = result
     return x, y, QImage(pixels, width, height, stride, QImage.Format.Format_RGB888).copy()
-
-
-def word_range(line, index):
-    # Qt's offsets count UTF-16 units, while each PDF glyph can carry several characters.
-    offsets = [0]
-    for glyph in line.glyphs:
-        offsets.append(offsets[-1] + sum(2 if ord(char) > 0xFFFF else 1 for char in glyph.text))
-    finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Word, line.text)
-    finder.setPosition(offsets[index])
-    first = offsets[index] if finder.isAtBoundary() else finder.toPreviousBoundary()
-    finder.setPosition(offsets[index])
-    last = finder.toNextBoundary()
-    return bisect_right(offsets, first) - 1, bisect_left(offsets, last) - 1
 
 
 @dataclass
@@ -993,16 +980,15 @@ class PaperView(QAbstractScrollArea):
         if self.press_clicks == 1:
             first = last = index
         elif self.press_clicks == 2:
-            if not glyph.text.strip():
-                if exact:
-                    return None
-                index = min((i for i, item in enumerate(line.glyphs) if item.text.strip()),
-                            key=lambda i: abs(i - index), default=None)
-                if index is None:
-                    return None
-            first, last = word_range(line, index)
+            # SumatraPDF's SelectWordAt: the word around the glyph boundary nearest the point.
+            bounds_ = word_bounds(line, index + past_middle(line, index, x))
+            if bounds_ is None:
+                return None
+            first, last = bounds_
         else:
-            first, last = 0, len(line.glyphs) - 1
+            # SelectLineAt: from one new line to the next, across lines that are joined.
+            top, bottom = line_run(lines, row)
+            return (page, top, 0), (page, bottom, len(lines[bottom].glyphs) - 1), line.kind
         return (page, row, first), (page, row, last), line.kind
 
     def scroll_selection(self):

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime
 from itertools import count
+from math import isnan
 import os
 from pathlib import Path
 import shutil
@@ -140,49 +141,31 @@ class PdfEngine:
         return tuple(crop)
 
     def page_links(self, index):
+        """Links of a page. MuPDF resolves each internal destination (fz_resolve_link_dest) to a page and a point in
+        that page's coordinates, crop box and rotation applied; a coordinate the destination leaves open is NaN, and
+        a destination that leaves both open (Fit, FitB, FitH null, XYZ null null) shows only the page."""
+        page = self.doc[index]
+        uris = []
+        link = mu.mupdf.fz_load_links(page.this)
+        while link.m_internal:
+            uris.append(link.uri())
+            link = link.next()
         result = []
-        for link in self.doc[index].get_links():
+        for link, uri in zip(page.get_links(), uris):
             if link["kind"] in (mu.LINK_GOTO, mu.LINK_NAMED):
-                page, point = link.get("page"), link.get("to")
-                if not isinstance(page, int) or not 0 <= page < self.doc.page_count:
+                destination = mu.mupdf.ll_fz_resolve_link_dest(self.doc.this.m_internal, uri)
+                target = destination.loc.page
+                if not 0 <= target < self.doc.page_count:
                     continue
-                if isinstance(point, (mu.Point, tuple, list)):
-                    entry = {"box": tuple(link["from"]), "page": page, "point": tuple(point)}
-                    if not any(point) and self._page_only_link(link.get("xref")):
-                        entry["page_only"] = True
-                    elif link["kind"] == mu.LINK_NAMED:
-                        target = self.doc[page]
-                        # The page transform includes both crop offset and rotation.
-                        matrix = mu.mupdf.FzMatrix()
-                        mu.mupdf.pdf_page_transform(target._pdf_page(), mu.mupdf.FzRect(), matrix)
-                        entry["point"] = tuple(mu.Point(point) * mu.JM_py_from_matrix(matrix))
-                    result.append(entry)
+                x, y = destination.x, destination.y
+                entry = {"box": tuple(link["from"]), "page": target,
+                         "point": (0.0 if isnan(x) else x, 0.0 if isnan(y) else y)}
+                if isnan(x) and isnan(y):
+                    entry["page_only"] = True
+                result.append(entry)
             elif link["kind"] == mu.LINK_URI:
                 result.append({"box": tuple(link["from"]), "uri": link.get("uri", "")})
         return result
-
-    def _page_only_link(self, xref):
-        if not isinstance(xref, int) or xref < 1:
-            return False
-        pdf = self._pdf()
-        low = mu.mupdf
-        annot = low.pdf_load_object(pdf, xref)
-        destination = low.pdf_dict_gets(annot, "Dest")
-        if low.pdf_is_null(destination):
-            action = low.pdf_dict_gets(annot, "A")
-            destination = low.pdf_dict_gets(action, "D")
-        if low.pdf_is_name(destination) or low.pdf_is_string(destination):
-            destination = low.pdf_lookup_dest(pdf, destination)
-        if low.pdf_is_dict(destination):
-            destination = low.pdf_dict_gets(destination, "D")
-        if not low.pdf_is_array(destination) or low.pdf_array_len(destination) < 2:
-            return False
-        style = low.pdf_to_name(low.pdf_array_get(destination, 1))
-        if style in ("Fit", "FitB"):
-            return True
-        if style == "XYZ":
-            return all(low.pdf_is_null(low.pdf_array_get(destination, i)) for i in (2, 3))
-        return style in ("FitH", "FitBH", "FitV", "FitBV") and low.pdf_is_null(low.pdf_array_get(destination, 2))
 
     @property
     def references(self):
@@ -255,9 +238,6 @@ class PdfEngine:
 
     def quick_text(self, index):
         return self.analysis.quick_text(index)
-
-    def paragraphs(self, first=0, last=None):
-        return self.analysis.paragraphs(first, last)
 
     def selection_page(self, index, first, last, origin=None):
         return self.analysis.selection_page(index, first, last, origin)
@@ -399,19 +379,20 @@ class PdfEngine:
         return new_xref
 
     def highlight_text(self, index: int, quads):
-        from .selection import clean_source
+        from .selection import hyphenated_words, joined_text
 
         rectangles = [mu.Quad(*quad).rect for quad in quads]
-        raw = []
-        for line in self.text(index):
+        lines = self.text(index)
+        rows = []
+        for number, line in enumerate(lines):
             selected = []
             for glyph in line.glyphs:
                 center = (glyph.box[0] + glyph.box[2]) / 2, (glyph.box[1] + glyph.box[3]) / 2
                 if any(center in rectangle for rectangle in rectangles):
                     selected.append(glyph.text)
             if selected:
-                raw.append("".join(selected))
-        return clean_source("\n".join(raw))
+                rows.append((index, number, line, "".join(selected)))
+        return joined_text(rows, hyphenated_words(lines))
 
     def _check_original(self):
         if _signature(self.path) != self.signature:

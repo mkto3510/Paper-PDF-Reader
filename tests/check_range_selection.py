@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_chrome_notes import wait
 from paper_reader.application import Application
 from paper_reader.pdf_analysis import _compose_accents
-from paper_reader.selection import Glyph, Line, Selection, join_selections, nearest, reading_order
+from paper_reader.selection import (Glyph, Line, Selection, join_selections, joined_text, line_run, nearest,
+                                    reading_order, word_bounds)
 from paper_reader.translation import Job
 
 
@@ -170,7 +171,10 @@ def test_click_selection(pane):
     assert selected() == "カタカナ"
     point, line = text_point(2, "Right column")
     click(point, 3)
-    assert selected() == line
+    # SumatraPDF's triple click takes the lines from one new line to the next: here the six softly joined rows.
+    (_, top, first), (_, bottom, _) = view.selection_range
+    assert first == 0 and (top, bottom) == line_run(view.text_cache[2], top) and bottom > top
+    assert selected().startswith(line)
     view.go_to(3)
     click(view._project(3, (100, 100)).toPoint(), 3)
     wait(lambda: 3 in view.text_cache, "Image-only page was not processed")
@@ -283,14 +287,29 @@ def test_shared_history(window):
 
 def main():
     app = QApplication([])
-    def fragment(raw, starts=False, compounds=frozenset()):
-        return Selection(raw, {}, {}, (), raw, compounds, starts)
+    # SumatraPDF starts each page on a new line.
+    pages = [Selection("First page.", {}, {}, ()), Selection("Second page.", {}, {}, ())]
+    assert join_selections(pages).source == "First page.\nSecond page."
 
-    compound = fragment("element", compounds=frozenset({"finite-element"}))
-    assert join_selections([fragment("finite-"), compound]).source == "finite-element"
-    assert join_selections([fragment("inter\u00ad"), fragment("national")]).source == "international"
-    paragraphs = [fragment("First paragraph."), fragment("Second paragraph.", True)]
-    assert join_selections(paragraphs).source == "First paragraph.\n\nSecond paragraph."
+    def row(index, text, joint):
+        box = (0, index * 12, 100, index * 12 + 10)
+        return 0, index, Line((Glyph(text, box, ()),), box, 10, True, 0, joint=joint), text
+
+    # Joints: a soft wrap is a space, a hard break a new line, and a joining hyphen goes unless the word is
+    # printed with a hyphen elsewhere or the next part starts with a capital or a digit.
+    assert joined_text([row(0, "soft", " "), row(1, "wrap", "\n"), row(2, "hard", "\n")]) == "soft wrap\nhard"
+    assert joined_text([row(0, "inter-", "-"), row(1, "national", "\n")]) == "international"
+    assert joined_text([row(0, "finite-", "-"), row(1, "element", "\n")], {"finite-element"}) == "finite-element"
+    assert joined_text([row(0, "Smith-", "-"), row(1, "Jones", "\n")]) == "Smith-Jones"
+    assert joined_text([row(0, "日本", " "), row(1, "語", "\n")]) == "日本語"
+    # A joint holds only between neighbours; with a line left out between, the text breaks.
+    assert joined_text([row(0, "left", " "), row(2, "out", "\n")]) == "left\nout"
+    word = Line(tuple(Glyph(char, (i * 5, 0, i * 5 + 5, 10), ()) for i, char in enumerate("cost 1,234.56 yen")),
+                (0, 0, 85, 10), 10, True, 0)
+    assert word_bounds(word, 7) == (5, 12) and word_bounds(word, 2) == (0, 3)
+    joined = [Line((Glyph(t, (0, i, 9, i + 9), ()),), (0, i, 9, i + 9), 9, True, 0, joint=j)
+              for i, (t, j) in enumerate((("a", "\n"), ("b", " "), ("c", "-"), ("d", "\n"), ("e", "\n")))]
+    assert line_run(joined, 2) == (1, 3) and line_run(joined, 0) == (0, 0)
     boxes = [(0, 0, 12, 16), (4, 0, 16, 16)]
     lines = tuple(Line((Glyph("x", box, ()),), box, 12, True, i) for i, box in enumerate(boxes))
     assert nearest(lines, 10, 8) == (1, 0)
@@ -333,7 +352,8 @@ def main():
             view.resolve_selection(choices.extend)
             wait(lambda: choices, "The cross-page selection did not finish")
             sources = [choice.source for choice in choices]
-            assert sources == ["The paper reports international results for this study."] * 2, sources
+            # SumatraPDF starts a page on a new line and keeps the hyphen that ends the page before.
+            assert sources == ["The paper reports inter-\nnational results for this study."] * 2, sources
             view.clear_selection()
             test_click_selection(pane)
             test_resize(pane, 0)

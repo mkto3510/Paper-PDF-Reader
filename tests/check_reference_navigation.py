@@ -8,10 +8,6 @@ import pymupdf as mu
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (
-    ArrayObject, DictionaryObject, NameObject, NumberObject, RectangleObject, TextStringObject,
-)
 
 from check_chrome_notes import wait
 from paper_reader.application import Application
@@ -21,6 +17,28 @@ from paper_reader.notes import COLORS, add_color_actions
 from paper_reader.pdf import PdfEngine
 from paper_reader.pdf_analysis import PdfAnalysis
 from paper_reader.selection import Glyph, Line, select
+
+
+def add_links(pdf, names, links):
+    """Write named destinations (name -> destination array) and link annotations ((page, PDF rect, /Dest)) with
+    MuPDF's object API."""
+    entries = []
+    for name in sorted(names):
+        xref = pdf.get_new_xref()
+        pdf.update_object(xref, names[name])
+        entries.append(f"({name}) {xref} 0 R")
+    tree = pdf.get_new_xref()
+    pdf.update_object(tree, f"<< /Names [{' '.join(entries)}] >>")
+    pdf.xref_set_key(pdf.pdf_catalog(), "Names", f"<< /Dests {tree} 0 R >>")
+    annots = {}
+    for page, rect, target in links:
+        xref = pdf.get_new_xref()
+        pdf.update_object(xref, f"<< /Type /Annot /Subtype /Link /Rect [{' '.join(map(str, rect))}] /Dest {target} >>")
+        annots.setdefault(page, []).append(f"{xref} 0 R")
+    for page, refs in annots.items():
+        kind, value = pdf.xref_get_key(pdf[page].xref, "Annots")
+        kept = value.strip("[]") if kind == "array" else ""
+        pdf.xref_set_key(pdf[page].xref, "Annots", f"[{kept} {' '.join(refs)}]")
 
 
 def fixture(folder):
@@ -56,17 +74,11 @@ def fixture(folder):
         page.insert_text((55, 125), "[2] García-López, T. (2022). Notes from a conference.")
         page.insert_text((55, 150), "[3] Chen, Z. (2020). Measurements from a laboratory.")
         pdf.save(original)
-
-    writer = PdfWriter(clone_from=PdfReader(original))
-    writer.add_named_destination("figure.2.6", 0)
-    height = writer.pages[0].mediabox.height
-    writer.add_annotation(0, DictionaryObject({
-        NameObject("/Subtype"): NameObject("/Link"),
-        NameObject("/Rect"): RectangleObject((names.x0, height - names.y1, names.x1, height - names.y0)),
-        NameObject("/Dest"): TextStringObject("figure.2.6"),
-    }))
-    with path.open("wb") as stream:
-        writer.write(stream)
+    with mu.open(original) as pdf:
+        height = pdf[0].mediabox.height
+        add_links(pdf, {"figure.2.6": f"[{pdf[0].xref} 0 R /FitH {height:g}]"},
+                  [(0, (names.x0, height - names.y1, names.x1, height - names.y0), "(figure.2.6)")])
+        pdf.save(path)
     return path
 
 
@@ -128,37 +140,26 @@ def check_named_coordinates(folder):
     with mu.open() as pdf:
         pdf.new_page(width=600, height=800)
         pdf.new_page(width=600, height=800)
+        target = pdf[1].xref
+        pdf.xref_set_key(target, "CropBox", "[40 30 550 730]")
+        pdf.xref_set_key(target, "Rotate", "90")
+        destination = f"[{target} 0 R /XYZ 109 702 0]"
+        fit = f"[{target} 0 R /Fit]"
+        add_links(pdf, {"coordinate": destination, "fit": fit, "zero": f"[{target} 0 R /XYZ 0 0 0]"},
+                  [(0, rect, dest) for rect, dest in (((20, 650, 100, 680), "(coordinate)"),
+                                                      ((20, 600, 100, 630), destination),
+                                                      ((20, 550, 100, 580), fit),
+                                                      ((20, 500, 100, 530), "(fit)"),
+                                                      ((20, 450, 100, 480), "(zero)"))])
         pdf.save(path)
-    writer = PdfWriter(clone_from=path)
-    writer.pages[1].cropbox = RectangleObject((40, 30, 550, 730))
-    writer.pages[1].rotate(90)
-    destination = ArrayObject([writer.pages[1].indirect_reference, NameObject("/XYZ"),
-                               NumberObject(109), NumberObject(702), NumberObject(0)])
-    fit = ArrayObject([writer.pages[1].indirect_reference, NameObject("/Fit")])
-    zero = ArrayObject([writer.pages[1].indirect_reference, NameObject("/XYZ"),
-                        NumberObject(0), NumberObject(0), NumberObject(0)])
-    writer.add_named_destination_array(TextStringObject("coordinate"), writer._add_object(destination))
-    writer.add_named_destination_array(TextStringObject("fit"), writer._add_object(fit))
-    writer.add_named_destination_array(TextStringObject("zero"), writer._add_object(zero))
-    for rect, target in (([20, 650, 100, 680], TextStringObject("coordinate")),
-                         ([20, 600, 100, 630], destination),
-                         ([20, 550, 100, 580], fit),
-                         ([20, 500, 100, 530], TextStringObject("fit")),
-                         ([20, 450, 100, 480], TextStringObject("zero"))):
-        writer.add_annotation(0, DictionaryObject({
-            NameObject("/Subtype"): NameObject("/Link"),
-            NameObject("/Rect"): RectangleObject(rect),
-            NameObject("/Dest"): target,
-        }))
-    with path.open("wb") as stream:
-        writer.write(stream)
     engine = PdfEngine(folder)
     try:
         engine.open(str(path))
         named, direct, direct_fit, named_fit, named_zero = engine.page_links(0)
         assert named["point"] == direct["point"] == (672, 69)
         assert direct_fit.get("page_only") and named_fit.get("page_only")
-        assert not named_zero.get("page_only") and named_zero["point"] != (0, 0)
+        # XYZ 0 0 is a point (not "page only"); it lies outside the crop box, and MuPDF keeps it inside the page.
+        assert not named_zero.get("page_only") and named_zero["point"] == (0, 0)
     finally:
         engine.close()
 
@@ -457,99 +458,29 @@ def check_scanned_caption(folder):
         engine.close()
 
 
-def check_paragraphs(folder):
-    """Paragraphs: a heading stands alone, a paragraph continues into the next column, an indented line after a
-    finished sentence starts a new one, and a lone symbol is not a paragraph."""
-    path = folder / "paragraphs.pdf"
-    with mu.open() as pdf:
-        page = pdf.new_page(width=612, height=792)
-        page.insert_text((56, 80), "1. Introduction", fontsize=11, fontname="hebo")
-        for row in range(20):
-            page.insert_text((56, 100 + row * 12), f"Running text of the first paragraph, line {row}, goes on across the column", fontsize=10)
-        right = [(320, "continues at the top of the right column and the sentence"),
-                 (320, "then ends here. It is finished."),
-                 (334, "A new paragraph begins after the indent. Its second line"),
-                 (320, "wraps around the column as running text does.")]
-        for row, (x, text) in enumerate(right):
-            page.insert_text((x, 100 + row * 12), text, fontsize=10)
-        page.insert_text((300, 60), "X", fontsize=10)
-        pdf.save(path)
-    engine = PdfEngine(folder)
+def check_line_joints(folder):
+    """SumatraPDF's joints: a soft wrap is a space, a joining hyphen goes, a short line ends the paragraph."""
+    path = folder / "joints.pdf"
+    pdf = mu.open()
+    page = pdf.new_page(width=612, height=792)
+    rows = ["The first paragraph runs across the whole column and wraps to the",
+            "next line, where it goes on with a word that is broken at the end of a long-",
+            "standing line and continues until the paragraph ends here.",
+            "A second paragraph starts on the next line after a short one."]
+    for row, text in enumerate(rows):
+        page.insert_text((56, 100 + row * 12), text, fontsize=10)
+    pdf.save(path)
+    pdf.close()
+    engine = PdfEngine()
+    engine.open(str(path))
     try:
-        engine.open(str(path))
-        texts = [item.text for item in engine.paragraphs()]
-    finally:
-        engine.close()
-    assert "1. Introduction" in texts, texts
-    joined = [text for text in texts if text.startswith("Running text")]
-    assert len(joined) == 1 and "line 19" in joined[0] and joined[0].endswith("It is finished."), texts
-    assert any(text.startswith("A new paragraph begins") and text.endswith("does.") for text in texts), texts
-    assert "X" not in texts, texts
-
-
-def check_paragraph_edges(folder):
-    """A bold line ending in a colon is a heading, numbered items and bibliography entries are separate paragraphs,
-    and the entries of a bibliography are marked as references."""
-    path = folder / "paragraph_edges.pdf"
-    with mu.open() as pdf:
-        page = pdf.new_page(width=612, height=792)
-        page.insert_text((56, 80), "Acknowledgments:", fontsize=10, fontname="hebo")
-        page.insert_text((56, 94), "This study was supported by a grant from the national research fund.", fontsize=10)
-        page.insert_text((56, 106), "We thank the reviewers for their careful reading of the manuscript.", fontsize=10)
-        page.insert_text((56, 150), "References", fontsize=11, fontname="hebo")
-        entries = [("Dieterich JH, Kilgore B. 1996a. Implications of fault constitutive", "properties for earthquake prediction. Proc. Natl. Acad. Sci. 93:3787"),
-                   ("Doser DI, Kanamori H. 1986. Depth of seismicity in the Imperial", "Valley region. J. Geophys. Res. 91:675"),
-                   ("Edmond JM, Paterson MS. 1972. Volume changes during the deformation", "of rocks at high pressures. Int. J. Rock Mech. 9:161")]
-        for row, (first, second) in enumerate(entries):
-            page.insert_text((56, 170 + row * 30), first, fontsize=9)
-            page.insert_text((68, 181 + row * 30), second, fontsize=9)
-        pdf.save(path)
-    engine = PdfEngine(folder)
-    try:
-        engine.open(str(path))
-        found = engine.paragraphs()
-    finally:
-        engine.close()
-    texts = [(item.kind, item.text) for item in found]
-    assert ("body", "Acknowledgments:") in texts, texts
-    assert any(kind == "body" and text.startswith("This study was supported") and text.endswith("manuscript.")
-               for kind, text in texts), texts
-    references = [text for kind, text in texts if kind == "reference"]
-    assert len(references) == 3 and references[1].startswith("Doser DI") and references[1].endswith("675"), references
-
-
-def check_selection_paragraphs(folder):
-    """A selection splits paragraphs where a paragraph starts, judged against the usual line gap of the page: wide
-    line spacing (Japanese typesetting) does not split a paragraph, an indented line after a finished sentence
-    starts a new one, and a page whose every line is marked bold (OCR text) is not read as a list of headings."""
-    from paper_reader.selection import select
-
-    path = folder / "selection_paragraphs.pdf"
-    with mu.open() as pdf:
-        wide = pdf.new_page(width=612, height=792)
-        for row in range(8):
-            wide.insert_text((56, 100 + row * 24), f"First paragraph, line {row}, runs on without any indent"
-                             + ("." if row == 7 else ""), fontsize=10)
-        wide.insert_text((70, 100 + 8 * 24), "Second paragraph begins with an indent after a finished sentence.", fontsize=10)
-        for row in range(1, 4):
-            wide.insert_text((56, 100 + (8 + row) * 24), f"Second paragraph, line {row}, runs on without any indent", fontsize=10)
-        bold = pdf.new_page(width=612, height=792)
-        for row in range(10):
-            bold.insert_text((56, 100 + row * 12), f"Every line {row} of this page is set in bold type as OCR text is marked",
-                             fontsize=10, fontname="hebo")
-        pdf.save(path)
-    engine = PdfEngine(folder)
-    try:
-        engine.open(str(path))
-        for number, expected in ((0, 2), (1, 1)):
-            lines = engine.text(number)
-            source = select({number: lines}, (number, 0, 0), (number, len(lines) - 1, len(lines[-1].glyphs) - 1),
-                            origin="").source
-            parts = source.split("\n\n")
-            assert len(parts) == expected, (number, len(parts), parts)
-        assert parts[0].count("every line") == 0 and len(engine.text(0)) == 12
-        first, second = select({0: engine.text(0)}, (0, 0, 0), (0, 11, 5), origin="").source.split("\n\n")
-        assert first.startswith("First paragraph") and second.startswith("Second paragraph begins"), (first, second)
+        lines = engine.text(0)
+        assert [line.joint for line in lines] == [" ", "-", "\n", "\n"], [line.joint for line in lines]
+        source = select({0: lines}, (0, 0, 0), (0, len(lines) - 1, len(lines[-1].glyphs) - 1), origin="").source
+        assert source == ("The first paragraph runs across the whole column and wraps to the next line, where it goes "
+                          "on with a word that is broken at the end of a longstanding line and continues until the "
+                          "paragraph ends here.\nA second paragraph starts on the next line after a short one."), source
+        assert engine.search(0, "longstanding", False, False, False)
     finally:
         engine.close()
 
@@ -567,42 +498,6 @@ def check_old_settings(folder):
     assert rules["front"] is True and rules["caption"] is False and rules["edge_band"] == 10, rules
 
 
-def check_paragraph_pitfalls(folder):
-    """Lines that only look like the start of a paragraph do not split one: a line that begins with a word such as
-    "results,", a number followed by a multiplication sign or a decimal point, or a name with an initial; and the
-    subscript of a chemical formula that sits on a line of its own."""
-    from paper_reader.selection import select
-
-    path = folder / "paragraph_pitfalls.pdf"
-    rows = ["The advantage of this experiment is that it provides a calibrated phase and the",
-            "results, therefore, show coupling effects between magnitude and phase. Indeed",
-            "96 × 95/2 = 4560 possible pairs, starting from 96 acquisitions in one day",
-            "0.91. When applied from the origin to the point, the lower crustal slope will",
-            "produce a deviation, and we would like to thank S. Coulson,",
-            "R. Cravey, B. Rosich Tell, N. Walker, and many other people at the institute",
-            "for their support of the work."]
-    with mu.open() as pdf:
-        page = pdf.new_page(width=612, height=792)
-        for row, text in enumerate(rows):
-            page.insert_text((56, 100 + row * 12), text, fontsize=10)
-        formula = pdf.new_page(width=612, height=792)
-        formula.insert_text((56, 100), "where Q is the production rate of H", fontsize=10)
-        formula.insert_text((205, 103), "2", fontsize=7)
-        formula.insert_text((210, 100), "O at the comet, r is the distance from the", fontsize=10)
-        formula.insert_text((56, 112), "center of the comet, and v is the gas velocity of the outflow.", fontsize=10)
-        pdf.save(path)
-    engine = PdfEngine(folder)
-    try:
-        engine.open(str(path))
-        for number in (0, 1):
-            lines = engine.text(number)
-            source = select({number: lines}, (number, 0, 0), (number, len(lines) - 1, len(lines[-1].glyphs) - 1),
-                            origin="").source
-            assert "\n\n" not in source, (number, source.split("\n\n"))
-    finally:
-        engine.close()
-
-
 def check_symbol_lines():
     """A line of math-font glyphs with no word is a piece of an equation; prose with a symbol in it stays body."""
     from paper_reader.analysis_rules import DEFAULT_RULES, classify, symbols_only
@@ -610,6 +505,8 @@ def check_symbol_lines():
 
     assert symbols_only("\x04x1−y1\x052\x03") and symbols_only("log\x04r1\x03x3−y3\x05")
     assert symbols_only("i\x08\x08\x08") and not symbols_only("x\x04")
+    # MuPDF writes U+FFFD for a glyph with no Unicode when the CID is not asked for, as SumatraPDF reads text.
+    assert symbols_only("�x1−y1�2") and not symbols_only("errors of 2.5–3.0� for Italian lavas")
     assert not symbols_only("(\x0412 MPa K\x031). Aside from the important differences in the")
     assert not symbols_only("例えば久保ほか2017はラプラス事前分布を用いた")
 
@@ -990,10 +887,7 @@ if __name__ == "__main__":
         check_label_on_band_row(folder)
         check_label_close_below_figure_text(folder)
         check_heading_variants(folder)
-        check_paragraphs(folder)
-        check_paragraph_edges(folder)
-        check_selection_paragraphs(folder)
-        check_paragraph_pitfalls(folder)
+        check_line_joints(folder)
         check_old_settings(folder)
         check_symbol_lines()
         check_figure_text()

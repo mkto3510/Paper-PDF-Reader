@@ -125,13 +125,15 @@ def main():
         try:
             engine.open(str(path))
             result, full = engine.selection_page(0, (0, 0, 0), (0, 100, 100))
-            assert "Marked artifact" in full.source and "Marked artifact" not in result.source
-            assert "artifact" in result.skipped
+            # Text marked as a PDF artifact is text like any other, as in SumatraPDF.
+            assert "Marked artifact" in result.source
             assert engine.search(0, "CAFE", False, True, False)
             assert not engine.search(0, "cafe", True, True, True)
             assert not engine.search(0, "text", True, False, False)
             assert len(engine.search(0, "international", False, True, False)[0]) == 2
-            assert len(engine.search(0, "short-wavelength", False, True, False)[0]) == 2
+            # A hyphen that ends a line goes, as in SumatraPDF's page text.
+            assert len(engine.search(0, "shortwavelength", False, True, False)[0]) == 2
+            assert not engine.search(0, "short-wavelength", False, True, False)
             assert engine.search(0, "Marked artifact", False, False, False)
             rotated = engine.render(0, 1.0, (0, 0, 500, 500), 90, True)
             assert rotated[:2] == (500, 500)
@@ -212,7 +214,7 @@ def main():
             pane.translate_selection()
             wait(lambda: pane.annotation_dialog, "Explicit translation dialog did not open")
             dialog = pane.annotation_dialog
-            assert "Marked artifact" not in dialog.source.toPlainText()
+            assert "Marked artifact" in dialog.source.toPlainText()
             assert QTest.qWaitForWindowActive(dialog)
             dialog.source.setFocus()
             QTest.keyClick(dialog.source, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)

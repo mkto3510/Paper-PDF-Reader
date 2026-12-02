@@ -17,7 +17,7 @@ from .selection import bounds, edge_band, furniture_key
 # Page-edge band (percent of the page height at the top and the bottom) whose lines are always furniture.
 EDGE_CUT = 4
 RULES = ("furniture", "caption", "small", "figure", "table", "footnote",
-         "margin", "equation", "code", "line_number", "artifact", "front")
+         "margin", "equation", "code", "line_number", "front")
 DEFAULT_RULES = {rule: True for rule in RULES} | {"edge_band": 12, "small_text": 6, "edge_cut": EDGE_CUT}
 LABELS = {
     "body": ("本文", "Body text"),
@@ -28,7 +28,7 @@ LABELS = {
     "footnote": ("脚注", "Footnotes"), "margin": ("余白注", "Margin notes"),
     "equation": ("別行立ての数式", "Displayed equations"),
     "code": ("コード・アルゴリズム", "Code and algorithms"),
-    "line_number": ("査読用行番号", "Line numbers"), "artifact": ("装飾タグ", "PDF artifacts"),
+    "line_number": ("査読用行番号", "Line numbers"),
     "front": ("題名・著者・所属・日付・著作権（前付け）", "Title, authors, affiliations, dates and copyright (front matter)"),
 }
 NUMBER = re.compile(r"[-–—―\s]*([0-9０-９]+)[-–—―\s]*$")
@@ -45,12 +45,16 @@ MATH_FUNCTIONS = {"log", "exp", "sin", "cos", "tan", "cot", "sec", "csc", "ln", 
                   "erf", "arctan", "arcsin", "arccos", "sinh", "cosh", "tanh", "sup", "inf", "div", "tr", "diag"}
 LABEL_WORD = re.compile(r"[A-Za-z]{2,}|[぀-ヿ㐀-鿿]")
 REAL_WORD = re.compile(r"[A-Za-z]{3,}|[぀-ヿ㐀-鿿]{2,}")
+# The character MuPDF writes for a glyph with no Unicode (SumatraPDF does not ask for the CID instead).
+REPLACEMENT = chr(0xFFFD)
 
 
 def symbols_only(text):
-    """Tell whether a line is a piece of an equation: control or private-use characters (the glyphs of a math font)
-    and no real word. A line of prose with a symbol in it has words and is left alone."""
-    odd = sum(1 for char in text if not char.isspace() and unicodedata.category(char) in ("Cc", "Co"))
+    """Tell whether a line is a piece of an equation: control, private-use or replacement characters (the glyphs of a
+    math font with no Unicode; MuPDF writes U+FFFD for them, as SumatraPDF reads text) and no real word. A line of prose
+    with a symbol in it has words and is left alone."""
+    odd = sum(1 for char in text
+              if not char.isspace() and (char == REPLACEMENT or unicodedata.category(char) in ("Cc", "Co")))
     if odd < 2:
         return False
     words = [word for word in REAL_WORD.findall(text) if word.casefold() not in MATH_FUNCTIONS]

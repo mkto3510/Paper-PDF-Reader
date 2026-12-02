@@ -1,14 +1,14 @@
-"""Text geometry and reading order for PDF selections."""
+"""Text geometry, reading order and selected text, as SumatraPDF has them (see sumatra.py)."""
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from dataclasses import dataclass, replace
 import re
 from statistics import median
 import unicodedata
+from math import ceil, floor
 
-from .paragraph_breaks import bold_tells, is_fragment, on_same_line, page_gap, starts_paragraph as new_paragraph
+from .sumatra import HYPHENS
 
 
 Point = tuple[float, float]
@@ -21,7 +21,6 @@ class Glyph:
     text: str
     box: Box
     quad: Quad
-    artifact: bool = False
     raised: bool = False
 
 
@@ -34,6 +33,9 @@ class Line:
     paragraph: int
     kind: str = ""
     leading_bold: bool = False
+    # The separator after this line when the next line of the page follows it in the PDF: "-" (a hyphen that joins
+    # the next line; the hyphen goes), " " (a soft wrap) or a new line. See sumatra.joint.
+    joint: str = "\n"
 
     @property
     def text(self) -> str:
@@ -53,9 +55,6 @@ class Selection:
     quads: dict[int, list[Quad]]
     boxes: dict[int, list[Box]]
     skipped: tuple[str, ...]
-    raw_source: str = ""
-    hyphenated: frozenset[str] = frozenset()
-    starts_paragraph: bool = False
     exclusions: tuple[Exclusion, ...] = ()
     layout_failed_pages: tuple[int, ...] = ()
 
@@ -68,26 +67,27 @@ def bounds(boxes) -> Box:
     )
 
 
+def _int_box(box):
+    """Glyph boxes as SumatraPDF keeps them: whole page units, rounded outward."""
+    return floor(box[0]), floor(box[1]), ceil(box[2]), ceil(box[3])
+
+
 def nearest(lines: tuple[Line, ...], x: float, y: float) -> tuple[int, int] | None:
-    if not lines:
-        return None
-
-    def distance(box):
-        left, top, right, bottom = box
-        return max(left - x, 0, x - right) ** 2 + max(top - y, 0, y - bottom) ** 2
-
-    distances = [distance(line.box) for line in lines]
-    closest = min(distances)
-
-    def glyph_distance(position):
-        index, glyph = position
-        box = lines[index].glyphs[glyph].box
-        # Two lines or glyphs can have overlapping boxes, especially near subscripts.
-        center_distance = (x - (box[0] + box[2]) / 2) ** 2 + (y - (box[1] + box[3]) / 2) ** 2
-        return distance(box), center_distance
-
-    return min(((index, glyph) for index, line in enumerate(lines) if distances[index] == closest
-                for glyph in range(len(line.glyphs))), key=glyph_distance, default=None)
+    """The glyph at (x, y), as SumatraPDF's FindClosestGlyphIn finds it: a glyph that contains the point wins, and
+    among those, or else among all, the one whose centre is nearest (in whole page units)."""
+    px, py = round(x), round(y)
+    best, best_distance, over = None, None, False
+    for row, line in enumerate(lines):
+        for index, glyph in enumerate(line.glyphs):
+            x0, y0, x1, y1 = _int_box(glyph.box)
+            inside = x0 <= px < x1 and y0 <= py < y1
+            if over and not inside:
+                continue
+            distance = (int(x) - (x0 + (x1 - x0) // 2)) ** 2 + (int(y) - (y0 + (y1 - y0) // 2)) ** 2
+            if best is None or distance < best_distance or (not over and inside):
+                best, best_distance = (row, index), distance
+            over = over or inside
+    return best
 
 
 def glyph_spot(lines, row: int, glyph: int) -> Point | None:
@@ -96,6 +96,89 @@ def glyph_spot(lines, row: int, glyph: int) -> Point | None:
         return None
     x0, y0, x1, y1 = lines[row].glyphs[glyph].box
     return (x0 + x1) / 2, (y0 + y1) / 2
+
+
+def past_middle(line: Line, glyph: int, x: float) -> bool:
+    """Tell whether x lies past the middle of a glyph, along the text (FindClosestGlyphIn: then the selection
+    starts at the next glyph)."""
+    x0, _, x1, _ = _int_box(line.glyphs[glyph].box)
+    return x > x0 + .5 * (x1 - x0)
+
+
+def _word_char(char: str) -> bool:
+    """isWordChar: a letter or a digit of the Basic Multilingual Plane, or an underscore."""
+    return bool(char) and ((ord(char) <= 0xFFFF and char.isalnum()) or char == "_")
+
+
+def _digits(chars, position, limit, step):
+    """CountDigits: how many digits follow position (step 1) or precede it (step -1), up to limit."""
+    count = 0
+    while count < limit:
+        index = position + count * step if step > 0 else position - count - 1
+        if not 0 <= index < len(chars) or not "0" <= chars[index] <= "9":
+            break
+        count += 1
+    return count
+
+
+def _comma_groups(chars, position, step):
+    """ExtendAcrossCommaGroups: extend a word boundary across groups such as ",234"."""
+    while position >= 2 if step < 0 else position < len(chars):
+        comma = position - 1 if step < 0 else position
+        if chars[comma] != ",":
+            break
+        if step < 0:
+            count = _digits(chars, comma, position - 1, -1)
+        else:
+            count = _digits(chars, comma + 1, len(chars) - position - 1, 1)
+        if count == 0:
+            break
+        position += step * (count + 1)
+    return position
+
+
+def word_bounds(line: Line, index: int) -> tuple[int, int] | None:
+    """The word around glyph boundary `index` of a line, both ends included, or None (GetWordBoundsAt).
+
+    Words are runs of word characters; a number keeps its thousands commas and decimal point (1,234.56)."""
+    chars = [glyph.text[:1] for glyph in line.glyphs]
+    i, all_digits, char = index, True, ""
+    while i > 0:
+        char = chars[i - 1]
+        if not _word_char(char):
+            break
+        all_digits = all_digits and "0" <= char <= "9"
+        i -= 1
+    start = number_start = i
+    if all_digits and char in (".", ","):
+        count = _digits(chars, i - 1, i - 1, -1)
+        if count:
+            number_start = _comma_groups(chars, i - count - 1, -1)
+        else:
+            all_digits = False
+    while i < len(chars) and _word_char(chars[i]):
+        all_digits = all_digits and "0" <= chars[i] <= "9"
+        i += 1
+    end = i
+    if all_digits:
+        end = _comma_groups(chars, end, 1)
+        if end < len(chars) and chars[end] == ".":
+            count = _digits(chars, end + 1, len(chars) - end - 1, 1)
+            if count:
+                end += count + 1
+        start = min(number_start, _comma_groups(chars, start, -1))
+    return (start, end - 1) if end > start else None
+
+
+def line_run(lines, row: int) -> tuple[int, int]:
+    """The rows from one new line to the next around `row` (SelectLineAt): lines joined softly or by a hyphen
+    belong together."""
+    first = last = row
+    while first > 0 and lines[first - 1].joint != "\n":
+        first -= 1
+    while last + 1 < len(lines) and lines[last].joint != "\n":
+        last += 1
+    return first, last
 
 
 def _bands(lines: list[Line], axis: int) -> list[list[Line]]:
@@ -110,22 +193,22 @@ def _bands(lines: list[Line], axis: int) -> list[list[Line]]:
     return groups
 
 
-def _horizontal_order(lines):
-    rows = []
-    for line in sorted(lines, key=lambda item: (item.box[1], item.box[0])):
-        row = rows[-1] if rows else None
-        # Superscripts and inline formulas can be separate text objects whose
-        # bounding boxes start above or below their printed line.
-        if row and line.horizontal and all(
-            other.horizontal
+def _shares_row(line, other):
+    """Tell whether two text objects sit on one printed line side by side. Superscripts and inline formulas can be
+    separate text objects whose bounding boxes start above or below their printed line."""
+    return (line.horizontal and other.horizontal
             and min(line.box[3], other.box[3]) - max(line.box[1], other.box[1])
             >= min(line.box[3] - line.box[1], other.box[3] - other.box[1]) * .35
             and (min(line.box[2], other.box[2]) - max(line.box[0], other.box[0]) <= 2
                  or min(line.box[2] - line.box[0], other.box[2] - other.box[0]) < 1.5 * min(line.size, other.size))
-            and abs(line.box[1] + line.box[3] - other.box[1] - other.box[3])
-            <= 1.1 * max(line.size, other.size)
-            for other in row
-        ):
+            and abs(line.box[1] + line.box[3] - other.box[1] - other.box[3]) <= 1.1 * max(line.size, other.size))
+
+
+def _horizontal_order(lines):
+    rows = []
+    for line in sorted(lines, key=lambda item: (item.box[1], item.box[0])):
+        row = rows[-1] if rows else None
+        if row and all(_shares_row(line, other) for other in row):
             row.append(line)
         else:
             rows.append([line])
@@ -133,7 +216,10 @@ def _horizontal_order(lines):
 
 
 def reading_regions(lines, width):
-    """Return ordered horizontal regions and columns using geometry alone."""
+    """Return the columns and full-width bands of a page, found by geometry alone.
+
+    The rules that classify lines and captions look at a page column by column. The reading order does not use
+    these regions: it is the PDF's own order (see reading_order)."""
     if len(lines) < 2:
         return [list(lines)] if lines else []
     horizontal = [line for line in lines if line.horizontal]
@@ -207,8 +293,21 @@ def reading_regions(lines, width):
     return regions
 
 
-def reading_order(lines, width):
-    return tuple(line for region in reading_regions(lines, width) for line in region)
+def reading_order(lines, width, graphics=()):
+    """The lines in reading order: the PDF's own order, as SumatraPDF reads it, with two repairs.
+
+    Pieces of one printed line that follow each other in the PDF (a superscript or an inline formula written as its
+    own text object) are put left to right, and a stream that crosses between two columns again and again is put
+    column by column (correct_stream_order). Nothing else is moved."""
+    ordered, row = [], []
+    for line in lines:
+        if row and all(_shares_row(line, other) for other in row):
+            row.append(line)
+            continue
+        ordered.extend(sorted(row, key=lambda item: item.box[0]))
+        row = [line]
+    ordered.extend(sorted(row, key=lambda item: item.box[0]))
+    return correct_stream_order(tuple(ordered), width, graphics)
 
 
 def correct_stream_order(lines, width, graphics=()):
@@ -276,106 +375,6 @@ def correct_stream_order(lines, width, graphics=()):
     return tuple(ordered)
 
 
-def _projection_gaps(lines, axis, minimum):
-    """Empty intervals in a projection of the text rectangles on one axis."""
-    edge = None
-    gaps = []
-    for line in sorted(lines, key=lambda item: item.box[axis]):
-        start, end = line.box[axis], line.box[axis + 2]
-        if edge is not None and start - edge >= minimum:
-            gaps.append((start - edge, (edge + start) / 2))
-        edge = end if edge is None else max(edge, end)
-    return gaps
-
-
-def _row_pairs(left, right, tolerance):
-    def heights(lines):
-        rows = []
-        for y in sorted((line.box[1] + line.box[3]) / 2 for line in lines):
-            if not rows or y - rows[-1] > tolerance:
-                rows.append(y)
-        return rows
-
-    left_y, right_y = heights(left), heights(right)
-    i = j = pairs = 0
-    while i < len(left_y) and j < len(right_y):
-        delta = left_y[i] - right_y[j]
-        if abs(delta) <= tolerance:
-            pairs += 1
-            if pairs == 3:
-                return True
-            i += 1
-            j += 1
-        elif delta < 0:
-            i += 1
-        else:
-            j += 1
-    return False
-
-
-def correct_layout_order(lines, width, labels):
-    """Use XY-cut column boundaries to repair interleaving in the native stream."""
-    body = [line for line in lines if line.horizontal and not line.kind and
-            labels.get(id(line)) in ("text", "abstract", "reference")]
-    if len(body) < 6:
-        return lines
-    typical = median(line.size for line in body)
-    evidence_ids = {id(line) for line in body if line.box[2] - line.box[0] >= width * .13}
-    ordered = list(lines)
-    headings = [line for line in lines if line.horizontal and not line.kind
-                and labels.get(id(line)) in ("doc_title", "paragraph_title")]
-    separators = sorted((line.box[1] + line.box[3]) / 2 for line in lines if line.horizontal
-                        and not line.kind and line.box[2] - line.box[0] >= width * .60)
-    bands = [[] for _ in range(len(separators) + 1)]
-    for line in body:
-        middle = (line.box[1] + line.box[3]) / 2
-        if line.box[2] - line.box[0] < width * .60:
-            bands[bisect_right(separators, middle)].append(line)
-
-    def split(band):
-        if len(band) < 6:
-            return
-        for _, cut in sorted(_projection_gaps(band, 0, max(typical * .75, width * .012)), reverse=True):
-            left = [line for line in band if line.box[2] <= cut]
-            right = [line for line in band if line.box[0] >= cut]
-            if not _row_pairs([line for line in left if id(line) in evidence_ids],
-                              [line for line in right if id(line) in evidence_ids], typical * .65):
-                continue
-            # Short centered headings can span a gutter even when their
-            # printed text is narrower than the full-width line threshold.
-            top = min(line.box[3] for line in band)
-            bottom = max(line.box[1] for line in band)
-            spanning = next((line for line in headings if top < line.box[1] and line.box[3] < bottom
-                             and line.box[0] < cut < line.box[2]), None)
-            if spanning is not None:
-                split([line for line in band if line.box[3] <= spanning.box[1]])
-                split([line for line in band if line.box[1] >= spanning.box[3]])
-                return
-            left_ids = {id(line) for line in left}
-            member_ids = left_ids | {id(line) for line in right}
-            slots = [index for index, line in enumerate(ordered) if id(line) in member_ids]
-            sides = [id(ordered[index]) in left_ids for index in slots]
-            crossings = [side for index, side in zip(slots, sides) if id(ordered[index]) in evidence_ids]
-            if sum(a != b for a, b in zip(crossings, crossings[1:])) >= 3:
-                left_order = [ordered[index] for index, is_left in zip(slots, sides) if is_left]
-                right_order = [ordered[index] for index, is_left in zip(slots, sides) if not is_left]
-                for index, line in zip(slots, (*left_order, *right_order)):
-                    ordered[index] = line
-            split(left)
-            split(right)
-            return
-        # A horizontal gap can isolate parts of the page with different gutters.
-        gaps = _projection_gaps(band, 1, typical * 1.25)
-        if gaps:
-            _, cut = max(gaps)
-            split([line for line in band if line.box[3] <= cut])
-            split([line for line in band if line.box[1] >= cut])
-
-    for band in bands:
-        split(band)
-    return tuple(ordered)
-
-
 def furniture_key(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
     return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip()
@@ -385,44 +384,72 @@ def edge_band(line: Line, height: float, fraction: float = .12) -> int:
     return -1 if line.box[3] <= height * fraction else (1 if line.box[1] >= height * (1 - fraction) else 0)
 
 
-_LIGATURES = str.maketrans({"ﬁ": "fi", "ﬀ": "ff", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "\u00ad": ""})
-_CJK = r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]"
+_WHITESPACE = frozenset(" \t\n\r\f\v")
+_CJK = re.compile(r"[　-ヿ㐀-鿿＀-￯]")
+_WORD_BEFORE = re.compile(r"(\w+)\W?$")
+_WORD_AFTER = re.compile(r"^(\w+)")
 
 
-def clean_source(text: str, hyphenated: set[str] | None = None) -> str:
-    text = re.sub(r"\u00ad[ \t]*\n[ \t]*(?![ \t]*\n)", "", text)
-    text = text.translate(_LIGATURES)
-    paragraphs = []
-    for paragraph in re.split(r"\n[ \t]*\n", text):
-        def wrap_word(match: re.Match) -> str:
-            left, right = match.groups()
-            word = f"{left}-{right}"
-            if word.casefold() in (hyphenated or ()) or right[0].isdigit() or right[0].isupper():
-                return word
-            return left + right
+def _keeps_hyphen(text, following, hyphenated):
+    """A hyphen at the end of a line stays when the word is printed with it elsewhere in the document
+    (state-of-the-art) or the next part starts with a digit or a capital."""
+    left, right = _WORD_BEFORE.search(text), _WORD_AFTER.match(following)
+    if not left or not right:
+        return True
+    word = f"{left[1]}-{right[1]}"
+    return word.casefold() in hyphenated or right[1][0].isdigit() or right[1][0].isupper()
 
-        paragraph = re.sub(r"(\w+)-\n(\w+)", wrap_word, paragraph)
-        paragraph = re.sub(rf"({_CJK})[ \t]*\n[ \t]*|[ \t]*\n[ \t]*(?={_CJK})", r"\1", paragraph)
-        paragraph = re.sub(r"\s+", " ", paragraph).strip()
-        if paragraph:
-            paragraphs.append(paragraph)
-    return "\n\n".join(paragraphs)
+
+def _join(out, joint, following, hyphenated):
+    """Add the separator between two lines (SumatraPDF's AddLineSepUtf8 and MaybeDropTrailingSoftHyphen).
+
+    Two repairs: a hyphen that joins a word printed with a hyphen elsewhere stays, and Japanese and Chinese lines
+    join without a space."""
+    if joint == "-":
+        if out and out[-1] in HYPHENS and not _keeps_hyphen("".join(out[-40:]), following, hyphenated):
+            out.pop()
+        return
+    if out and out[-1] == " ":
+        out.pop()
+    if joint == " " and out and (_CJK.match(out[-1]) or _CJK.match(following[:1])):
+        return
+    out.append(joint)
+
+
+def _append(out, text):
+    """Add the text of a line, a run of whitespace becoming one space (AddCharUtf8)."""
+    for char in text:
+        if char in _WHITESPACE:
+            if not out or out[-1] in _WHITESPACE:
+                continue
+            char = " "
+        out.append(char)
+
+
+def joined_text(rows, hyphenated=frozenset()) -> str:
+    """The text of (page, index, line, text) rows in order, joined as SumatraPDF copies them: the joint of a line
+    when the next row is the next line of its page, and a new line otherwise (another page, or lines between that
+    were left out)."""
+    out: list[str] = []
+    previous = None
+    for page, index, line, text in rows:
+        if previous is not None:
+            joint = previous[2].joint if (previous[0], previous[1] + 1) == (page, index) else "\n"
+            _join(out, joint, text.lstrip(), hyphenated)
+        _append(out, text)
+        previous = page, index, line
+    return "".join(out).strip()
+
+
+def hyphenated_words(lines) -> set[str]:
+    return {word.casefold() for line in lines for word in re.findall(r"\w+-\w+", line.text)}
 
 
 def join_selections(parts: list[Selection]) -> Selection:
+    """One selection from the selections of several pages. SumatraPDF starts each page on a new line."""
     if len(parts) == 1:
         return parts[0]
-    fragments = []
-    hyphenated = set()
-    for part in parts:
-        hyphenated.update(part.hyphenated)
-        text = part.raw_source or part.source
-        if text:
-            if fragments and part.starts_paragraph and not fragments[-1].endswith(("-", "\u00ad")):
-                fragments.append("")
-            fragments.append(text)
-    raw = "\n".join(fragments)
-    return Selection(clean_source(raw, hyphenated),
+    return Selection("\n".join(part.source for part in parts if part.source),
                      {key: value for part in parts for key, value in part.quads.items()},
                      {key: value for part in parts for key, value in part.boxes.items()},
                      tuple(sorted({kind for part in parts for kind in part.skipped})),
@@ -430,50 +457,25 @@ def join_selections(parts: list[Selection]) -> Selection:
                      layout_failed_pages=tuple(page for part in parts for page in part.layout_failed_pages))
 
 
-def next_printed_line(lines, index):
-    """The body line on the printed line below `lines[index]` (the pieces that sit on the same printed line are
-    skipped), or None."""
-    following = index + 1
-    while following < len(lines) and not lines[following].kind and on_same_line(lines[following - 1], lines[following]):
-        following += 1
-    if following < len(lines) and not lines[following].kind:
-        return lines[following]
-    return None
-
-
 def select(pages: dict[int, tuple[Line, ...]], first: tuple[int, int, int],
            last: tuple[int, int, int], include_skipped: bool = False, *, origin="legacy", rules=None) -> Selection:
+    """The text and the highlight of the glyphs from `first` to `last` (page, line, glyph), both included.
+
+    The text is joined as SumatraPDF copies it (see joined_text). Lines whose kind the rules exclude are left out;
+    a selection that starts on a caption keeps the caption only."""
     start, end = sorted((first, last))
-    text: list[str] = []
+    rows = []
     skipped: set[str] = set()
     exclusions: list[Exclusion] = []
     quads: dict[int, list[Quad]] = {}
     boxes: dict[int, list[Box]] = {}
-    previous = None
-    starts_paragraph = False
     hyphenated: set[str] = set()
     last_run = None
-    gaps: dict[int, tuple[float, bool]] = {}
-
-    def usual(page):
-        """The usual space between two lines of a paragraph on the page, measured on all of its body lines, and
-        whether a bold lead means anything on the page."""
-        if page not in gaps:
-            gaps[page] = page_gap(pages[page]), bold_tells(pages[page])
-        return gaps[page]
-
-    def exclude(page, kind, glyphs):
-        nonlocal last_run
-        value = "".join(glyph.text for glyph in glyphs).strip()
-        if value:
-            skipped.add(kind)
-            exclusions.append(Exclusion(page, kind, value))
-        last_run = None
 
     for page in sorted(p for p in pages if start[0] <= p <= end[0]):
         lines = pages[page]
+        hyphenated |= hyphenated_words(lines)
         for index, line in enumerate(lines):
-            hyphenated.update(word.casefold() for word in re.findall(r"\w+-\w+", line.text))
             position = page, index
             if position < start[:2] or position > end[:2]:
                 continue
@@ -497,89 +499,41 @@ def select(pages: dict[int, tuple[Line, ...]], first: tuple[int, int, int],
                 else:
                     omit = enabled and (not edge or kind in ("furniture", "line_number"))
                 if omit:
-                    exclude(page, kind or "body", selected)
-                    continue
-            fragment = False
-            if previous is not None and not kind and not previous[3].kind:
-                # Body lines: a heading, an indent after a finished sentence, a numbered item or a clear gap (judged
-                # against the usual line gap of the page) starts a new paragraph. See paragraph_breaks.
-                gap, bold = usual(page)
-                if is_fragment(previous[3], line, page == previous[0]):
-                    fragment = True  # a subscript or superscript: part of the line it sits on
-                elif new_paragraph(previous[3], line, previous[4], line.text.strip(), gap, page == previous[0], bold,
-                                   next_printed_line(lines, index)):
-                    text.append("")
-            elif previous is not None and page == previous[0] and line.paragraph != previous[1]:
-                # A PDF often starts new blocks at columns. Keep the separator
-                # for an indented paragraph or a clear gap within one column.
-                moved_right = 3 < line.box[0] - previous[2][0] < line.size * 3
-                same_column = abs(line.box[0] - previous[2][0]) < line.size * 3
-                if moved_right or (same_column and line.box[1] - previous[2][3] > line.size * 0.65):
-                    text.append("")
-            runs = []
-            exclude_artifacts = not include_skipped and (rules is None or rules.get("artifact", True))
-            for offset, glyph in enumerate(selected):
-                omitted = exclude_artifacts and glyph.artifact
-                if omitted and kind == "caption" and glyph.text in ".,:;!?":
-                    # Some PDF producers mark linked caption punctuation as an artifact.
-                    # Keep it when it touches the visible text of that same caption.
-                    neighbours = selected[max(0, offset - 1):offset] + selected[offset + 1:offset + 2]
-                    omitted = not any(not char.artifact and char.text.isalnum() for char in neighbours)
-                if not runs or runs[-1][0] != omitted:
-                    runs.append((omitted, []))
-                runs[-1][1].append(glyph)
-            if any(not omitted for omitted, _ in runs):
-                if not text and len(lines) > index + 1 and left == 0:
-                    following = lines[index + 1]
-                    gap = following.box[1] - line.box[1]
-                    indent = line.box[0] - following.box[0]
-                    overlap = min(line.box[2], following.box[2]) - max(line.box[0], following.box[0])
-                    starts_paragraph = (line.horizontal and following.horizontal and overlap > line.size * 3
-                                        and 0 < gap < line.size * 2.2 and 3 < indent < line.size * 3)
-                shown = "".join(glyph.text for omitted, run in runs if not omitted for glyph in run)
-                if not fragment:
-                    # The next text object on a printed line is judged by the left edge of the whole line.
-                    whole = line
-                    if previous is not None and not kind and not previous[3].kind                             and on_same_line(previous[3], line, page == previous[0]):
-                        x0, y0, x1, y1 = previous[3].box
-                        whole = replace(line, box=(min(x0, line.box[0]), min(y0, line.box[1]),
-                                                   max(x1, line.box[2]), max(y1, line.box[3])))
-                    previous = page, line.paragraph, line.box, whole, shown.strip()
-                text.append(shown)
-            for omitted, run in runs:
-                if omitted:
-                    exclude(page, "artifact", run)
-                    continue
-                a, b = run[0].quad, run[-1].quad
-                box = bounds(glyph.box for glyph in run)
-                if not line.horizontal:
-                    quads.setdefault(page, []).append((a[0], b[1], a[2], b[3]))
-                    boxes.setdefault(page, []).append(box)
+                    value = "".join(glyph.text for glyph in selected).strip()
+                    if value:
+                        skipped.add(kind or "body")
+                        exclusions.append(Exclusion(page, kind or "body", value))
                     last_run = None
                     continue
-                # Glyph quads are in the unrotated coordinate system required by PDF annotations.
-                geometry = bounds((x, y, x, y) for glyph in run for x, y in glyph.quad)
-                merge = False
-                if last_run and last_run[0] == page and last_run[1] != index:
-                    _, _, previous_geometry, previous_size, previous_kind = last_run
-                    px0, py0, px1, py1 = previous_geometry
-                    x0, y0, x1, y1 = geometry
-                    size = max(line.size, previous_size)
-                    merge = (kind == previous_kind and px0 <= x0 and -size * .45 <= x0 - px1 <= size * .85
-                             and min(py1, y1) > max(py0, y0)
-                             and abs(py0 + py1 - y0 - y1) <= size * 1.1)
-                    if merge:
-                        geometry = bounds((previous_geometry, geometry))
-                        box = bounds((boxes[page][-1], box))
+            rows.append((page, index, line, "".join(glyph.text for glyph in selected)))
+            a, b = selected[0].quad, selected[-1].quad
+            box = bounds(glyph.box for glyph in selected)
+            if not line.horizontal:
+                quads.setdefault(page, []).append((a[0], b[1], a[2], b[3]))
+                boxes.setdefault(page, []).append(box)
+                last_run = None
+                continue
+            # Glyph quads are in the unrotated coordinate system required by PDF annotations.
+            geometry = bounds((x, y, x, y) for glyph in selected for x, y in glyph.quad)
+            merge = False
+            if last_run and last_run[0] == page and last_run[1] != index:
+                _, _, previous_geometry, previous_size, previous_kind = last_run
+                px0, py0, px1, py1 = previous_geometry
                 x0, y0, x1, y1 = geometry
-                quad = ((x0, y0), (x1, y0), (x0, y1), (x1, y1))
+                size = max(line.size, previous_size)
+                merge = (kind == previous_kind and px0 <= x0 and -size * .45 <= x0 - px1 <= size * .85
+                         and min(py1, y1) > max(py0, y0)
+                         and abs(py0 + py1 - y0 - y1) <= size * 1.1)
                 if merge:
-                    quads[page][-1] = quad
-                    boxes[page][-1] = box
-                else:
-                    quads.setdefault(page, []).append(quad)
-                    boxes.setdefault(page, []).append(box)
-                last_run = page, index, geometry, line.size, kind
-    raw = "\n".join(text)
-    return Selection(clean_source(raw, hyphenated), quads, boxes, tuple(sorted(skipped)),
-                     raw, frozenset(hyphenated), starts_paragraph, tuple(exclusions))
+                    geometry = bounds((previous_geometry, geometry))
+                    box = bounds((boxes[page][-1], box))
+            x0, y0, x1, y1 = geometry
+            quad = ((x0, y0), (x1, y0), (x0, y1), (x1, y1))
+            if merge:
+                quads[page][-1] = quad
+                boxes[page][-1] = box
+            else:
+                quads.setdefault(page, []).append(quad)
+                boxes.setdefault(page, []).append(box)
+            last_run = page, index, geometry, line.size, kind
+    return Selection(joined_text(rows, hyphenated), quads, boxes, tuple(sorted(skipped)), tuple(exclusions))

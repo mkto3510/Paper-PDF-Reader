@@ -45,7 +45,7 @@ def measure(path, max_pages):
         counts, missing, labels = Counter(), Counter(), Counter()
         for page in range(pages):
             for line in engine.text(page, quads=False):
-                if not line.horizontal or line.kind in ("furniture", "artifact", "caption", "table", "figure"):
+                if not line.horizontal or line.kind in ("furniture", "caption", "table", "figure"):
                     continue
                 for _, label, keys in figure_mentions(normalize("NFKC", line.text)):
                     point = (page, (line.box[0] + line.box[2]) / 2, (line.box[1] + line.box[3]) / 2)

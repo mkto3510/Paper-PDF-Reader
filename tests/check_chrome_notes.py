@@ -183,6 +183,15 @@ def check_chrome(window):
         window.language, window.width(), window.minimumWidth(), original_hidden, chrome.hidden_tools,
         pane.search_panel.minimumSizeHint(), pane.query.hasFocus())
     assert pane.query.text() == "preserved"
+    # The search field fits its text, up to a third of the window, and has a clear button.
+    short = pane.query.width()
+    pane.query.setText("preserved " * 3)
+    QTest.qWait(20)
+    assert short < pane.query.width() <= max(pane.query.FLOOR, window.width() // 3), (short, pane.query.width())
+    assert pane.query.isClearButtonEnabled()
+    pane.query.clear()
+    QTest.qWait(20)
+    assert pane.query.width() <= short and not pane.query.text()
     pane.close_search()
     window.showMaximized()
     assert window.isMaximized()

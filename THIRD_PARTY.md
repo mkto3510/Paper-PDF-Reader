@@ -8,7 +8,7 @@
 - Qt 6.12.0 の共有ライブラリとプラグイン。[Qt のソースコードとモジュールごとのライセンス](https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/)
 - Python 3.12（PSF ライセンス）。`LICENSES/Python-SOURCE.txt` に同梱バージョンのソースコードを記載しています。
 - PyInstaller 6.22.3 のブートローダー（GPL-2.0-or-later、PyInstaller の例外付き）。[PyInstaller のソースコード](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3)
-- pypdf 7.1.1（BSD-3-Clause）。[pypdf のソースコード](https://github.com/py-pdf/pypdf/tree/7.1.1)
+- SumatraPDF（GPL-3.0）のテキスト抽出と選択の規則を Python に移したもの（`paper_reader/sumatra.py`、`paper_reader/selection.py`）。[SumatraPDF のソースコード](https://github.com/sumatrapdfreader/sumatrapdf)
 - PP-DocLayout-S（Apache-2.0）。[同梱する公式モデルのリビジョン](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/tree/d57ac8cee45e9f07c432e5335870bd04535d2014)。ライセンス本文は `LICENSES/paddlepaddle/LICENSE` を参照してください。
 - PaddlePaddle 3.3.1（Apache-2.0）。[PaddlePaddle のソースコード](https://github.com/PaddlePaddle/Paddle/tree/v3.3.1)
 - NumPy 2.3.5（BSD-3-Clause）。[NumPy のソースコード](https://github.com/numpy/numpy/tree/v2.3.5)

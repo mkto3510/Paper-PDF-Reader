@@ -9,8 +9,8 @@ the decisions on other documents: run it before and after, then compare.
 
 A dump holds, per document, the caption index, the reference entries, the classified lines of the pages
 (kind, text, box, in reading order), and the text that a selection of the whole page sends to translation
-(its blank lines show where paragraphs are split). By default only a sample of pages is dumped (the first five, a
-middle one, the last three); --all-pages dumps every page. Each part is stored in full, so a difference can be
+(its new lines are where SumatraPDF's joints break the text). By default only a sample of pages is dumped (the first
+five, a middle one, the last three); --all-pages dumps every page. Each part is stored in full, so a difference can be
 read, not only counted. A page whose lines are the same but in another order is reported as "order only".
 """
 

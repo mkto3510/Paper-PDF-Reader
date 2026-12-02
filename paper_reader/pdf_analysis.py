@@ -11,20 +11,18 @@ import unicodedata
 import pymupdf as mu
 
 from .analysis_rules import DEFAULT_RULES, classify, classify_layout, page_evidence
-from .artifacts import artifact_glyphs
 from .captions import caption_heading
 from .citations import END, HEADING, Reference, ReferenceIndex, citation_at
 from .doclayout import detect_layout
 from .layout import PageLayout
-from .paragraphs import enumerate_paragraphs
 from .search import find_page
-from .selection import (Glyph, Line, bounds, correct_layout_order, correct_stream_order, edge_band, furniture_key,
-                        reading_order, reading_regions, select)
+from .selection import Glyph, Line, bounds, edge_band, furniture_key, reading_order, reading_regions, select
+from .sumatra import TEXT_FLAGS, joint, line_characters
 
 
 # Pages on each side of a figure mention that figure_nearby reads before the full scan is needed.
 FIGURE_WINDOW = 6
-# Pages whose index lines, reading regions and caption decisions are kept for the scans.
+# Pages whose index lines, columns and caption decisions are kept for the scans.
 PAGE_LAYOUTS = 128
 
 CJK = re.compile(r"[　-ヿ㐀-鿿＀-￯]")
@@ -40,7 +38,7 @@ def _compose_accents(glyphs):
             x = (mark.box[0] + mark.box[2]) / 2
             composed = unicodedata.normalize("NFC", glyph.text + accent)
             if (len(composed) == 1 and glyph.box[0] <= x <= glyph.box[2]
-                    and mark.box[1] < glyph.box[3] and glyph.artifact == mark.artifact):
+                    and mark.box[1] < glyph.box[3]):
                 result[-1] = replace(glyph, text=composed, box=bounds((glyph.box, mark.box)))
                 continue
         result.append(glyph)
@@ -107,14 +105,15 @@ def _rejoin_word_pieces(lines, single_glyph=False):
                 box = (previous.box[2], min(previous.box[1], line.box[1]), line.box[0], max(previous.box[3], line.box[3]))
                 quad = (((box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3]))
                         if glyphs[-1].quad else ())
-                glyphs.append(Glyph(" ", box, quad, glyphs[-1].artifact and line.glyphs[0].artifact))
+                glyphs.append(Glyph(" ", box, quad))
             glyphs.extend(line.glyphs)
         box = bounds(line.box for line in chain)
         if single_glyph:
             glyphs = [Glyph("".join(glyph.text for glyph in glyphs), box, ())]
         count = sum(len(line.glyphs) for line in chain)
         size = sum(line.size * len(line.glyphs) for line in chain) / count
-        joined.append(replace(chain[0], glyphs=tuple(glyphs), box=box, size=size))
+        # The joined line ends as its last piece does.
+        joined.append(replace(chain[0], glyphs=tuple(glyphs), box=box, size=size, joint=chain[-1].joint))
     # Each joined line keeps the block of its first piece. Blocks are not merged by position: the analysis reads
     # "same block" as the PDF's own grouping, and a line under a figure's tick labels would otherwise look like
     # the continuation of them.
@@ -132,7 +131,7 @@ def _join_spaced_headings(lines):
     if len(short) < 2:
         return lines
     short.sort(key=lambda line: (round((line.box[1] + line.box[3]) / 2 / max(line.size, 1)), line.box[0]))
-    merged, absorbed = [], set()
+    merged, absorbed = {}, set()
     chain = []
 
     def close():
@@ -141,7 +140,7 @@ def _join_spaced_headings(lines):
             if HEADING.fullmatch(text) or END.fullmatch(text):
                 box = bounds(item.box for item in chain)
                 first = chain[0]
-                merged.append(replace(first, glyphs=(Glyph(text, box, ()),), box=box))
+                merged[id(first)] = replace(first, glyphs=(Glyph(text, box, ()),), box=box)
                 absorbed.update(id(item) for item in chain)
         chain.clear()
 
@@ -158,7 +157,8 @@ def _join_spaced_headings(lines):
     close()
     if not absorbed:
         return lines
-    return [line for line in lines if id(line) not in absorbed] + merged
+    # The joined heading takes the place of its first character in the PDF's order, which is the reading order.
+    return [merged.get(id(line), line) for line in lines if id(line) in merged or id(line) not in absorbed]
 
 
 def _close_spaced_letters(lines):
@@ -249,7 +249,7 @@ class PdfAnalysis:
 
     def _index_rows(self, page):
         # Read a single page and avoid instantiating per-glyph quads for the index.
-        blocks = page.get_text("dict", flags=mu.TEXTFLAGS_DICT & ~mu.TEXT_PRESERVE_IMAGES)["blocks"]
+        blocks = page.get_text("dict", flags=TEXT_FLAGS)["blocks"]
         lines = []
         for block_index, block in enumerate(blocks):
             for line in block.get("lines", ()):
@@ -306,15 +306,14 @@ class PdfAnalysis:
             eligible = {id(line) for line in lines}
         elif skip_bibliography:
             eligible = set()
-            for region in layout.regions:
-                for line in region:
-                    text = line.text.strip()
-                    if HEADING.fullmatch(text):
-                        in_bibliography = True
-                    elif END.fullmatch(text):
-                        in_bibliography = False
-                    elif not in_bibliography:
-                        eligible.add(id(line))
+            for line in layout.reading_order:
+                text = line.text.strip()
+                if HEADING.fullmatch(text):
+                    in_bibliography = True
+                elif END.fullmatch(text):
+                    in_bibliography = False
+                elif not in_bibliography:
+                    eligible.add(id(line))
         else:
             eligible = {id(line) for line in lines}
         if not any(id(line) in eligible and caption_heading(line.text) for line in lines):
@@ -419,33 +418,39 @@ class PdfAnalysis:
         target, = self._figure_targets(marker.keys, entries)
         return target
 
-    def _read_lines(self, page, mark_artifacts=False, *, quads=True):
-        text = page.get_text("rawdict", flags=mu.TEXTFLAGS_RAWDICT & ~mu.TEXT_PRESERVE_IMAGES, sort=False)
-        artifacts = artifact_glyphs(page) if mark_artifacts else set()
+    def _read_lines(self, page, *, quads=True):
+        """The lines of a page in the PDF's order, read as SumatraPDF reads them (see sumatra.py), with the repairs
+        of broken text: accents, superscripts and word pieces."""
+        text = page.get_text("rawdict", flags=TEXT_FLAGS, sort=False)
         lines: list[Line] = []
         for block_index, block in enumerate(text["blocks"]):
-            for raw in block.get("lines", ()):
-                glyphs = []
-                sizes = []
+            raws = block.get("lines", ())
+            for number, raw in enumerate(raws):
+                kept = line_characters(raw)
+                if not any(item[2].strip() for item in kept):
+                    continue
                 base = _baseline(raw)
-                for span in raw["spans"]:
-                    for char in span["chars"]:
-                        x, y = char["origin"]
-                        quad = tuple(tuple(point) for point in mu.recover_char_quad(raw["dir"], span, char)) if quads else ()
-                        glyphs.append(Glyph(
-                            char["c"], tuple(char["bbox"]), quad,
-                            (round(x, 1), round(y, 1), char["c"]) in artifacts,
-                            _is_raised(span, y, base),
-                        ))
-                        sizes.append(span["size"])
-                if glyphs and any(glyph.text.strip() for glyph in glyphs):
-                    horizontal = raw["wmode"] == 0 and abs(raw["dir"][1]) < 0.15
-                    composed = _compose_accents(glyphs) if horizontal else tuple(glyphs)
-                    leading_bold = bool(raw["spans"][0]["flags"] & mu.TEXT_FONT_BOLD)
-                    lines.append(Line(composed, bounds(g.box for g in composed),
-                                      sum(sizes) / len(sizes), horizontal, block_index,
-                                      leading_bold=leading_bold))
+                glyphs = []
+                for span, char, value in kept:
+                    quad = tuple(tuple(point) for point in mu.recover_char_quad(raw["dir"], span, char)) if quads else ()
+                    glyphs.append(Glyph(value, tuple(char["bbox"]), quad, _is_raised(span, char["origin"][1], base)))
+                horizontal = raw["wmode"] == 0 and abs(raw["dir"][1]) < 0.15
+                composed = _compose_accents(glyphs) if horizontal else tuple(glyphs)
+                size = sum(span["size"] for span, _, _ in kept) / len(kept)
+                following = raws[number + 1] if number + 1 < len(raws) else None
+                lines.append(Line(composed, bounds(g.box for g in composed), size, horizontal, block_index,
+                                  leading_bold=bool(kept[0][0]["flags"] & mu.TEXT_FONT_BOLD),
+                                  joint=joint(raw, following, block, kept)))
         return _rejoin_word_pieces(lines)
+
+    @staticmethod
+    def _keep_joints(ordered, stream):
+        """A joint holds only between a line and the line after it in the PDF. Where the reading order puts
+        another line next, the line ends in a new line."""
+        successor = {id(line): following for line, following in zip(stream, stream[1:])}
+        return tuple(line if index + 1 < len(ordered) and successor.get(id(line)) is ordered[index + 1]
+                     or line.joint == "\n" else replace(line, joint="\n")
+                     for index, line in enumerate(ordered))
 
     def _display_lines(self, lines, page):
         if not page.rotation:
@@ -493,13 +498,12 @@ class PdfAnalysis:
         width, height = page.rect.width, page.rect.height
         if page.rotation in (90, 270):
             width, height = height, width
-        lines = self._read_lines(page, not navigation or self.options.get("artifact", True), quads=quads)
+        lines = self._read_lines(page, quads=quads)
         band = self.options["edge_band"] / 100
         if not lines:
             return ()
         regions = reading_regions(lines, width)
         evidence = self._page_evidence(index, page)
-        labels = {}
         # Text that repeats at the same place on the pages around this one is a running head or foot.
         neighbours = set()
         if any(edge_band(line, height, band) for line in lines):
@@ -511,35 +515,12 @@ class PdfAnalysis:
             classified = classify(lines, width, height, neighbours, evidence, self.options, regions, first_page=index == 0)
         else:
             detections = self._layout_detections(index, page)
-            classified, labels = classify_layout(lines, width, height, evidence, self.options,
-                                                 detections, regions, first_page=index == 0, neighbours=neighbours)
-        leading, content, trailing = [], [], []
-        horizontal_body = sum(len(line.glyphs) for line in classified if line.horizontal) > sum(
-            len(line.glyphs) for line in classified if not line.horizontal)
-        if horizontal_body:
-            if navigation:
-                classified = correct_stream_order(classified, width, (*evidence[0], *evidence[3]))
-            else:
-                classified = correct_layout_order(classified, width, labels)
-        else:
-            ranks = {id(line): rank for rank, line in enumerate(lines)}
-            classified = tuple(classified[ranks[id(line)]] for region in regions for line in region)
-        for line in classified:
-            side_mark = (horizontal_body and not line.horizontal and line.kind in ("margin", "small")
-                         and (line.box[2] <= width * .07 or line.box[0] >= width * .93))
-            if side_mark:
-                trailing.append(line)
-            elif line.kind != "furniture":
-                content.append(line)
-            elif labels.get(id(line)) in ("header", "header_image") or (
-                labels.get(id(line)) not in ("footer", "footer_image") and
-                (edge_band(line, height, band) < 0 or edge_band(line, height, self.options.get("edge_cut", 0) / 100) < 0 or
-                 (labels.get(id(line)) == "number" and (line.box[1] + line.box[3]) / 2 < height / 2))
-            ):
-                leading.append(line)
-            else:
-                trailing.append(line)
-        result = self._display_lines((*leading, *content, *trailing), page)
+            classified, _ = classify_layout(lines, width, height, evidence, self.options,
+                                            detections, regions, first_page=index == 0, neighbours=neighbours)
+        # The reading order is the PDF's own (see reading_order). Lines that the rules leave out of the text, such
+        # as running heads, stay where the PDF has them; selections and translation skip them by their kind.
+        ordered = reading_order(classified, width, (*evidence[0], *evidence[3]))
+        result = self._display_lines(self._keep_joints(ordered, classified), page)
         cache[key] = result
         if len(cache) > (12 if quads else 6):
             cache.popitem(last=False)
@@ -549,21 +530,15 @@ class PdfAnalysis:
         """The lines of a page in reading order, before classification.
 
         This is a provisional answer for hit testing and the blue selection while `text` is still deciding which
-        lines are headers, tables or captions: every line has an empty kind, and the list has no furniture moved
-        to its ends. Line indices therefore differ from those of `text`; callers match them up by position.
+        lines are headers, tables or captions: every line has an empty kind. The column repair of `text` sees only
+        its body lines, so line indices can differ from those of `text`; callers match them up by position.
         """
         page = self.read_page(index)
         width = page.rect.width
         if page.rotation in (90, 270):
             width = page.rect.height
-        lines = self._read_lines(page, False)
-        return self._display_lines(reading_order(lines, width), page)
-
-    def paragraphs(self, first=0, last=None):
-        """List the paragraphs of pages first..last that are handed to translation (see paragraphs.py)."""
-        last = self.doc.page_count - 1 if last is None else min(last, self.doc.page_count - 1)
-        pages = {index: self.text(index, quads=False) for index in range(first, last + 1)}
-        return enumerate_paragraphs(pages, self.options)
+        lines = self._read_lines(page)
+        return self._display_lines(self._keep_joints(reading_order(lines, width), lines), page)
 
     def selection_page(self, index, first, last, origin=None):
         page = {index: self.text(index)}
