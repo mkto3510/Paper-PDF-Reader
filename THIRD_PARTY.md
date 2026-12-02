@@ -1,19 +1,32 @@
 # 同梱ソフトウェアとソースコード
 
-配布版のビルドには、同じバージョンの Paper PDF Viewer のソースコードとビルドスクリプトを使います。
+Paper PDF Viewer の配布物に含まれるソフトウェアと、そのライセンス、ソースコードの入手先です。配布物は、同じ版の Paper PDF Viewer のソースコードとビルドスクリプトから作ります。
 
-- [Paper PDF Viewer](https://github.com/mkto3510/Paper-PDF-Reader)
-- PyMuPDF 1.28.2 と MuPDF（AGPL-3.0）。[PyMuPDF のソースコードと MuPDF のリビジョン](https://github.com/pymupdf/PyMuPDF/tree/1.28.2)
-- PySide6 Essentials と Shiboken6 6.12.0（LGPL-3.0 または GPL）。[Qt for Python のソースコード](https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0)
-- Qt 6.12.0 の共有ライブラリとプラグイン。[Qt のソースコードとモジュールごとのライセンス](https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/)
-- Python 3.12（PSF ライセンス）。`LICENSES/Python-SOURCE.txt` に同梱バージョンのソースコードを記載しています。
-- PyInstaller 6.22.3 のブートローダー（GPL-2.0-or-later、PyInstaller の例外付き）。[PyInstaller のソースコード](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3)
-- SumatraPDF（GPL-3.0）のテキスト抽出と選択の規則を Python に移したもの（`paper_reader/sumatra.py`、`paper_reader/selection.py`）。[SumatraPDF のソースコード](https://github.com/sumatrapdfreader/sumatrapdf)
-- PP-DocLayout-S（Apache-2.0）。[同梱する公式モデルのリビジョン](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/tree/d57ac8cee45e9f07c432e5335870bd04535d2014)。ライセンス本文は `LICENSES/paddlepaddle/LICENSE` を参照してください。
-- PaddlePaddle 3.3.1（Apache-2.0）。[PaddlePaddle のソースコード](https://github.com/PaddlePaddle/Paddle/tree/v3.3.1)
-- NumPy 2.3.5（BSD-3-Clause）。[NumPy のソースコード](https://github.com/numpy/numpy/tree/v2.3.5)
-- OpenCV 4.10.0.84（Apache-2.0）。[配布パッケージのソースコード](https://github.com/opencv/opencv-python/tree/84)
-- PDF.js 6.5.438 の SVG アイコン（Apache-2.0）。[ビューアの元のアイコン](https://github.com/mozilla/pdf.js/tree/v6.5.438/web/images)
-- Inno Setup 7（インストーラーのみ）。[Inno Setup のソースコード](https://github.com/jrsoftware/issrc)
+- Paper PDF Viewer 本体：AGPL-3.0-or-later。[ソースコード](https://github.com/mkto3510/Paper-PDF-Reader)
 
-同梱の Qt ライブラリは実行時に読み込まれます。変更内容をデバッグするときは、互換性のある DLL に差し替えられます。翻訳モデルと翻訳サーバーは別途インストールして起動します。
+**表 1　同梱ソフトウェア**
+
+| ソフトウェア | 版 | ライセンス | ソースコード |
+|---|---|---|---|
+| PyMuPDF と MuPDF | 1.28.2 | AGPL-3.0 | [PyMuPDF と MuPDF のリビジョン](https://github.com/pymupdf/PyMuPDF/tree/1.28.2) |
+| PySide6 Essentials と Shiboken6 | 6.12.0 | LGPL-3.0 または GPL | [Qt for Python](https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0) |
+| Qt の共有ライブラリとプラグイン | 6.12.0 | モジュールごとに異なる | [Qt のモジュール](https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/) |
+| Python | 3.12 | PSF ライセンス | `LICENSES/Python-SOURCE.txt` に記載 |
+| PyInstaller のブートローダー | 6.22.3 | GPL-2.0-or-later（PyInstaller の例外付き） | [PyInstaller](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3) |
+| PP-DocLayout-S（レイアウト解析モデル） | [d57ac8c](https://huggingface.co/PaddlePaddle/PP-DocLayout-S/tree/d57ac8cee45e9f07c432e5335870bd04535d2014) | Apache-2.0（本文は `LICENSES/paddlepaddle/LICENSE`） | [公式モデル](https://huggingface.co/PaddlePaddle/PP-DocLayout-S) |
+| PaddlePaddle | 3.3.1 | Apache-2.0 | [PaddlePaddle](https://github.com/PaddlePaddle/Paddle/tree/v3.3.1) |
+| NumPy | 2.3.5 | BSD-3-Clause | [NumPy](https://github.com/numpy/numpy/tree/v2.3.5) |
+| OpenCV | 4.10.0.84 | Apache-2.0 | [配布パッケージ](https://github.com/opencv/opencv-python/tree/84) |
+| PDF.js の SVG アイコン | 6.5.438 | Apache-2.0 | [元のアイコン](https://github.com/mozilla/pdf.js/tree/v6.5.438/web/images) |
+| Inno Setup（インストーラーだけ） | 7 | Inno Setup ライセンス | [Inno Setup](https://github.com/jrsoftware/issrc) |
+
+**表 2　移植したソースコード**
+
+| 元のソフトウェア | ライセンス | 移した先 | ソースコード |
+|---|---|---|---|
+| SumatraPDF のテキスト抽出と選択の規則 | GPL-3.0 | `paper_reader/sumatra.py`、`paper_reader/selection.py` | [SumatraPDF](https://github.com/sumatrapdfreader/sumatrapdf) |
+
+**補足**
+
+- 同梱の Qt ライブラリは、実行時に読み込みます。変更してデバッグするときは、互換性のある DLL に差し替えられます。
+- 翻訳に使うモデルと翻訳サーバー（LM Studio など）は同梱していません。別にインストールして起動してください。
