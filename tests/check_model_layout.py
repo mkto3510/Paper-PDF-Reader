@@ -1,4 +1,4 @@
-"""Regression checks for model-driven exclusions and native-order repair."""
+"""Regression checks for model-driven exclusions and the repair of the PDF's own order."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +10,7 @@ from paper_reader.analysis_rules import DEFAULT_RULES, MODEL_KINDS
 from paper_reader.doclayout import LABELS, Region, _page_regions
 from paper_reader.pdf import PdfEngine
 from paper_reader.preferences import load_preferences
-from paper_reader.selection import Glyph, Line, correct_layout_order, join_selections
+from paper_reader.selection import Glyph, Line, join_selections, reading_order
 
 
 def line(text, x, y, width, kind=""):
@@ -18,22 +18,20 @@ def line(text, x, y, width, kind=""):
     return Line((Glyph(text, box, ()),), box, 10, True, 0, kind)
 
 
-def check_xy_cut():
+def check_column_repair():
+    """The PDF's order is kept unless it crosses between columns again and again; then it goes column by column."""
     columns = [[line(f"{name}{row}", x, 100 + row * 17, 145) for row in range(5)]
                for name, x in (("A", 35), ("B", 220), ("C", 420))]
     columns[0][2] = line("Short line in the left column", 35, 134, 48)
     flattened = tuple(item for column in columns for item in column)
-    labels = {id(item): "text" for item in flattened}
     for count in (2, 3):
         native = tuple(item for column in columns[:count] for item in column)
         mixed = tuple(item for row in zip(*columns[:count]) for item in row)
-        assert correct_layout_order(native, 600, labels) == native
-        assert correct_layout_order(mixed, 600, labels) == native
-        assert correct_layout_order(mixed, 600, {}) == mixed
+        assert reading_order(native, 600) == native
+        assert reading_order(mixed, 600) == native
     title = line("A full-width heading between the column groups", 40, 220, 520)
     lower = [[line(f"second {name}{row}", x, 255 + row * 16, 145) for row in range(5)]
              for name, x in (("L", 50), ("R", 345))]
-    labels.update({id(item): "text" for column in lower for item in column})
     mixed = [item for row in zip(*columns) for item in row]
     caption = line("Fig. 1", 50, 185, 45, "caption")
     mixed.insert(4, caption)
@@ -41,12 +39,16 @@ def check_xy_cut():
     expected = list(flattened)
     expected.insert(4, caption)
     expected.extend((title, *(item for column in lower for item in column)))
-    assert correct_layout_order(tuple(mixed), 600, labels) == tuple(expected)
+    assert reading_order(tuple(mixed), 600) == tuple(expected)
     short_title = line("Centered heading", 125, 220, 320)
-    labels[id(short_title)] = "paragraph_title"
     mixed[mixed.index(title)] = short_title
     expected[expected.index(title)] = short_title
-    assert correct_layout_order(tuple(mixed), 600, labels) == tuple(expected)
+    assert reading_order(tuple(mixed), 600) == tuple(expected)
+    # A superscript written after its line in the PDF stays next to it; lines elsewhere keep the PDF's order.
+    body = line("A sentence with a note", 35, 400, 140)
+    note = Line((Glyph("1", (176, 397, 180, 404), (), raised=True),), (176, 397, 180, 404), 6, True, 0)
+    lower_first = line("Lower line first in the file", 35, 500, 140)
+    assert reading_order((lower_first, note, body), 600) == (lower_first, body, note)
 
 
 def check_coordinates():
@@ -111,10 +113,11 @@ def check_engine(folder):
             engine.citation_at(0, 100, 100)
             assert model.call_count == 0
             first, full = engine.selection_page(0, (0, 0, 0), (0, 999, 999), "")
-            assert [line.kind for line in engine.text(0)] == ["furniture", "", "caption", "table", "", "footnote"]
+            # The running header is written last in the file and stays there: the PDF's order is kept.
+            assert [line.kind for line in engine.text(0)] == ["", "caption", "table", "", "footnote", "furniture"]
             assert "Ground truth" in full.source and "Ground truth" not in first.source
             assert "reported measurements" not in first.source.casefold()
-            assert [item.kind for item in first.exclusions] == ["furniture", "caption", "table", "footnote"]
+            assert [item.kind for item in first.exclusions] == ["caption", "table", "footnote", "furniture"]
             assert engine.search(0, "Ground truth", False, False, False)
             engine.update_rules(dict(DEFAULT_RULES, table=False))
             assert "Ground truth" in engine.selection_page(0, (0, 0, 0), (0, 999, 999), "")[0].source
@@ -125,7 +128,8 @@ def check_engine(folder):
             assert not empty.layout_failed_pages and empty.source.startswith("A valid empty")
             assert join_selections([bad, empty]).layout_failed_pages == (1,)
             assert model.call_count == 3
-            assert [line.text for line in engine.text(3)] == ["Right column", "Middle column", "Left column"]
+            # Vertical text keeps the file's order too, as SumatraPDF reads it.
+            assert [line.text for line in engine.text(3)] == ["Left column", "Middle column", "Right column"]
             assert [line.text for line in engine.text(3)] == [
                 line.text for line in engine.analysis.text(3, navigation=True)
             ]
@@ -272,7 +276,7 @@ def check_policy(folder):
 
 if __name__ == "__main__":
     assert set(MODEL_KINDS) == set(LABELS) - {"seal"}
-    check_xy_cut()
+    check_column_repair()
     check_coordinates()
     with TemporaryDirectory() as temporary:
         folder = Path(temporary)
@@ -284,4 +288,4 @@ if __name__ == "__main__":
         settings.write_text('{"rules":{"ruby":false,"table":false}}', encoding="utf-8")
         rules = load_preferences(settings)["rules"]
         assert "ruby" not in rules and rules["table"] is False
-    print("PASS model precedence, XY-cut repair, CropBox and rotation, shared order/cache, and fallback")
+    print("PASS model precedence, column repair, CropBox and rotation, shared order/cache, and fallback")

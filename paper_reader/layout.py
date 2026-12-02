@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .captions import classify_captions
-from .selection import reading_regions
+from .selection import reading_order, reading_regions
 
 
 @dataclass(slots=True, eq=False)
@@ -13,8 +13,8 @@ class PageLayout:
     """Lines of one page (one object per printed line), its size, and the keys of its top and bottom bands.
 
     The reference scan reads pages from the end and the figure scan from the start, and a figure mention may read
-    the pages around it. All of them need the same reading regions and the same caption decisions, so they are kept
-    here instead of being worked out again by each caller.
+    the pages around it. All of them need the same columns and the same caption decisions, so they are kept here
+    instead of being worked out again by each caller.
     """
 
     lines: list
@@ -32,7 +32,7 @@ class PageLayout:
 
     @property
     def reading_order(self):
-        return tuple(line for region in self.regions for line in region)
+        return reading_order(self.lines, self.width)
 
     def captions(self, evidence):
         """Return (groups, caption ids, body ids) as classify_captions decides them."""

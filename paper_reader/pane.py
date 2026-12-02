@@ -5,11 +5,11 @@ from __future__ import annotations
 from copy import deepcopy
 from urllib.parse import urlencode
 
-from PySide6.QtCore import QElapsedTimer, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QSizePolicy, QSplitter,
-    QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QSizePolicy, QSplitter, QStyle,
+    QStyleOptionFrame, QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
@@ -27,6 +27,42 @@ from .view import PaperView
 
 ROLE = Qt.ItemDataRole.UserRole
 HOVER_PRIORITY = 12
+
+
+class FittingLineEdit(QLineEdit):
+    """A search field as wide as its text (at least as wide as its placeholder, at most CEILING pixels and a third of
+    the window), with the standard clear button at its right end. The button shows only while there is text, so it
+    reads as "clear", not as "close the search"."""
+    FLOOR, CEILING = 76, 480
+
+    def __init__(self):
+        super().__init__()
+        self.setClearButtonEnabled(True)
+        self.textChanged.connect(self.fit)
+
+    def fit(self):
+        metrics = self.fontMetrics()
+        text = max(metrics.horizontalAdvance(self.text()), metrics.horizontalAdvance(self.placeholderText()))
+        margins = self.textMargins()
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        inner = QSize(text + margins.left() + margins.right() + metrics.horizontalAdvance(" "), metrics.height())
+        frame = self.style().sizeFromContents(QStyle.ContentsType.CT_LineEdit, option, inner, self).width()
+        # Room for the clear button, a side widget with a few pixels on each side.
+        button = self.findChild(QToolButton)
+        reserve = button.width() + 12 if button else metrics.height() + 18
+        # A third of the window at most, so that a long query does not push the window wider.
+        ceiling = min(self.CEILING, max(self.FLOOR, self.window().width() // 3))
+        self.setFixedWidth(min(max(frame + reserve, self.FLOOR), ceiling))
+
+    def setPlaceholderText(self, text):
+        super().setPlaceholderText(text)
+        self.fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.fit()
 
 
 class DocumentPane(QWidget):
@@ -118,12 +154,10 @@ class DocumentPane(QWidget):
         row = QHBoxLayout(panel)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(3)
-        self.query = QLineEdit()
-        self.query.setMinimumWidth(76)
-        self.query.setMaximumWidth(230)
+        self.query = FittingLineEdit()
         self.query.textChanged.connect(self.new_query)
         self.query.returnPressed.connect(lambda: self.move_match(1))
-        row.addWidget(self.query, 1)
+        row.addWidget(self.query)
         self.prev_match, self.next_match = QToolButton(), QToolButton()
         self.prev_match.clicked.connect(lambda: self.move_match(-1))
         self.next_match.clicked.connect(lambda: self.move_match(1))

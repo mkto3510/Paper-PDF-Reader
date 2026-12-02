@@ -6,8 +6,10 @@
 ## Overview
 
 Use the text layer of academic PDFs for translation and search. Use the local model to
-identify page regions, then repair interleaved horizontal columns while retaining the
-extracted order within each column. Keep the existing vertical reading order.
+identify page regions. The reading order is the PDF's own order, as SumatraPDF reads it;
+only broken text is repaired (word pieces, letter-spaced headings, pieces of one printed
+line, and a stream that repeatedly crosses between columns). See
+`docs/reading-order-0.2.20.md`.
 
 ## Class mapping
 
@@ -22,7 +24,7 @@ extracted order within each column. Keep the existing vertical reading order.
 | Small or rotated text | PDF rules for lines without a model match |
 | Review line numbers and first-page metadata | PDF rules; on a first page everything above the earliest of an abstract heading, the model's `abstract` region and the first run of prose is `front` (the title too) |
 | Labelled blocks, side columns, biographies, cover pages, table notes | PDF rules (0.2.19): blocks opened by Keywords, ARTICLE INFO, Key Points, Citation, publisher notes; text outside the text columns; author biographies; repository and publisher covers; "Note:" under a table. A table of contents is kept. |
-| PDF artifacts | PDF `/Artifact` marks per glyph |
+| PDF artifacts | Not excluded (0.2.20): MuPDF does not pass `/Artifact` marks to structured text; page numbers and headers are excluded by kind |
 | Ruby | Dedicated rule and setting removed |
 
 Text, titles, abstracts, contents, and references are retained. Seal detections are unused.
@@ -35,9 +37,10 @@ Text, titles, abstracts, contents, and references are retained. Seal detections 
   and reuse them across selection, search, and exclusion setting changes. Successful
   empty detection leaves the model-controlled classes unassigned. Report execution
   failure to the user while continuing with PDF-only exclusions.
-- Use XY-cut to find gaps between columns. Reorder only where extraction repeatedly
-  crosses a confirmed boundary. Keep the established header, footer, and edge-text
-  placement. Test valid native order, interleaving, rotation and CropBox.
+- Find gaps between columns. Reorder only where extraction repeatedly crosses a
+  confirmed boundary (0.2.20: one repair, `correct_stream_order`, for every consumer).
+  Headers, footers and edge text stay where the PDF has them (0.2.20). Test valid
+  native order, interleaving, rotation and CropBox.
 - A full XY-cut sort was set aside to preserve publisher order when it is sound.
   Falling back to the old layout classifier was set aside to avoid two competing
   authorities for model-supported exclusions.

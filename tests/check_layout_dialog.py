@@ -1,6 +1,5 @@
 """Regression coverage for stream ordering, highlight geometry, and editing workflows."""
 
-from dataclasses import replace
 from multiprocessing import freeze_support
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,10 +57,6 @@ def check_stream():
         caption_rows.append(Line((char,), char.box, 8, True, 2))
     classified = classify(caption_rows, 600, 800, set(), ([], [], [], [], False), DEFAULT_RULES)
     assert [row.kind for row in classified] == ["caption"] * 3
-    label = (glyph("1", 42, 50, 55, 60), replace(glyph(".", 55, 50, 58, 60), artifact=True))
-    linked_caption = Line(label, (42, 50, 58, 60), 10, True, 0, "caption")
-    restored = select({0: (linked_caption,)}, (0, 0, 0), (0, 0, 1), origin="caption")
-    assert restored.source == "1." and not restored.exclusions
 
 
 def make_pdf(path):

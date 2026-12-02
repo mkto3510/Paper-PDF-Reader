@@ -37,8 +37,8 @@ def gated_worker(peer, directory, gate):
 def fixture(path, lower="Lower line comes first in the file."):
     with mu.open() as pdf:
         page = pdf.new_page(width=600, height=700)
-        # The file lists the lower line first, so the classified lines (in file order) and the quick lines
-        # (in reading order) number the two lines differently.
+        # The file lists the lower line first. Both the quick and the classified lines keep the file's order, as
+        # SumatraPDF does; remap_by_position checks lines that the two number differently.
         page.insert_text((60, 300), lower)
         page.insert_text((60, 200), "Upper line comes second in the file.")
         second = pdf.new_page(width=600, height=700)
@@ -147,7 +147,7 @@ def main():
             wait(lambda: choices, "The selection did not resolve")
             assert 0 not in view.provisional and not view.selection_pending()
             final_row = next(i for i, line in enumerate(view.text_cache[0]) if line.text.startswith("Upper"))
-            assert final_row != row, "The fixture should number the lines differently"
+            assert final_row == row == 1, (row, final_row)
             assert view.selection_range[0][1] == final_row, view.selection_range
             assert [choice.source for choice in choices] == ["Upper line comes second in the file."] * 2
             wait(lambda: note_sources, "The highlight's text did not resolve")

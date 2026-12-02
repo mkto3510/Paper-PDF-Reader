@@ -80,7 +80,7 @@ def measure(path, max_pages, samples):
             for line in engine.text(page, quads=False):
                 starts, previous = previous is None or previous.paragraph != line.paragraph, line
                 if (page in inside or not line.horizontal
-                        or line.kind in ("furniture", "artifact", "equation", "figure", "code", "table")):
+                        or line.kind in ("furniture", "equation", "figure", "code", "table")):
                     continue
                 text, boxes, lifted = [], [], []
                 for glyph in line.glyphs:

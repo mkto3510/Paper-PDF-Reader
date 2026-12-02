@@ -226,7 +226,7 @@ def superscript_spans(text, raised):
 
 
 def _clickable(line):
-    return line.horizontal and line.kind not in ("furniture", "artifact", "equation", "figure", "code")
+    return line.horizontal and line.kind not in ("furniture", "equation", "figure", "code")
 
 
 def _wrapped(a, b):

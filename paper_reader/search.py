@@ -61,9 +61,11 @@ def find_page(lines, query, match_case=False, whole=False, match_marks=False):
             positions.pop()
         if not text:
             continue
+        # Lines join as SumatraPDF joins them (see sumatra.joint): a hyphen that MuPDF marks as joining the next
+        # line goes, and any other break is a space, except between Chinese characters.
         last, following = text[-1], next_line.text.lstrip()[:1]
-        if last == "-" and len(text) > 1 and text[-2].isalpha() and following.isalpha():
-            if "-" not in needle:
+        if line.joint == "-":
+            if last in "-\u2011":
                 text.pop()
                 positions.pop()
         elif not (following and character_type(last) == character_type(following) == "han"):

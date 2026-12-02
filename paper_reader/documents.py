@@ -15,7 +15,7 @@ from .translation import Translations
 # One reference or figure scan request reads pages for about this long, so the scan is not slowed by a
 # worker round trip per page. Requests that arrive meanwhile wait at most this long.
 SCAN_BUDGET_MS = 40
-LAYOUT_OPERATIONS = frozenset(("text", "selection_page", "paragraphs", "search", "highlight_text"))
+LAYOUT_OPERATIONS = frozenset(("text", "selection_page", "search", "highlight_text"))
 
 
 def signature(path):
