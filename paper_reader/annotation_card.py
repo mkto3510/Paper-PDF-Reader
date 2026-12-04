@@ -54,8 +54,6 @@ class Card(QFrame):
         self.color.setMenu(colors)
         header.addWidget(self.color)
         layout.addLayout(header)
-        self.source = WrappedLabel()
-        layout.addWidget(self.source)
         self.comment = WrappedLabel()
         layout.addWidget(self.comment)
         self.editor = QPlainTextEdit()
@@ -72,6 +70,13 @@ class Card(QFrame):
         self.delete.clicked.connect(lambda: self.pane.delete_note(self.key))
         self.actions = ButtonGrid([self.commit, self.translate, self.delete])
         layout.addWidget(self.actions)
+        self.source_toggle = QToolButton()
+        self.source_toggle.setAutoRaise(True)
+        self.source_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.source_toggle.clicked.connect(self.toggle_source)
+        layout.addWidget(self.source_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.source = WrappedLabel(muted=True)
+        layout.addWidget(self.source)
         for sequence, action in (("Ctrl+Return", self.commit_comment), ("Ctrl+Enter", self.commit_comment),
                                  ("Escape", self.cancel_edit)):
             shortcut = QShortcut(QKeySequence(sequence), self.editor)
@@ -196,8 +201,14 @@ class Card(QFrame):
             self.shade = note["color"]
             self.color.setIcon(swatch(QColor(self.shade)))
         excerpt = note.get("source", "")
+        has_comment = bool(saved.strip())
+        if not has_comment:
+            self.panel.expanded_sources.discard(self.key)
+        expanded = self.key in self.panel.expanded_sources
+        self.source_toggle.setText(t("原文を隠す", "Hide original") if expanded else t("原文を表示", "Show original"))
+        self.source_toggle.setVisible(bool(excerpt) and has_comment)
         self.source.setText(excerpt)
-        self.source.setVisible(bool(excerpt))
+        self.source.setVisible(bool(excerpt) and (expanded or not has_comment))
         self.comment.setText(saved)
         self.comment.setVisible(not chosen and bool(self.comment.text()))
         self.editor.setVisible(chosen)
@@ -215,6 +226,14 @@ class Card(QFrame):
             else:
                 self.job_action.setText(t("再試行", "Retry") if job.state == "failed" else t("取り消す", "Cancel"))
         self.update()
+
+    def toggle_source(self):
+        expanded = self.panel.expanded_sources
+        if self.key in expanded:
+            expanded.remove(self.key)
+        else:
+            expanded.add(self.key)
+        self.panel.update_cards({self.key})
 
     def edit_comment(self):
         self.pane.pick_note(self.key)

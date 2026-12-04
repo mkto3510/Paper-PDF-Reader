@@ -23,6 +23,9 @@ AREAS = (
     Area("notice", "fontNotice", 100, False),
 )
 AREA_BY_ID = {area.id: area for area in AREAS}
+COMMON_FAMILY = "fontFamily"
+FAMILY_BY_AREA = {area.id: f"{area.key}Family" for area in AREAS}
+FAMILY_DEFAULTS = dict.fromkeys((COMMON_FAMILY, *FAMILY_BY_AREA.values()), "")
 
 
 def effective_pt(base_pt, percent, floored):
