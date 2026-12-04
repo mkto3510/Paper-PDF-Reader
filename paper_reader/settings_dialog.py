@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 
 from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
@@ -43,8 +44,6 @@ class SettingsDialog(QDialog):
         self.translate = self.preferences.tr_text
         self.translations = window.controller.documents.translations
         self.data = deepcopy(self.preferences.data)
-        # The sizes as they were when this dialog opened; Save writes only the rows that differ.
-        self.font_opened = {area.key: self.data[area.key] for area in fonts.AREAS}
         self.profile_key = None
         self.stop_test_handle = None
         self.finished.connect(self.stop_test)
@@ -63,6 +62,12 @@ class SettingsDialog(QDialog):
         self.language.addItem("English", "en")
         self.language.setCurrentIndex(self.language.findData(self.data["language"]))
         form.addRow(t("表示言語", "Display language"), self.language)
+        self.appearance = QComboBox()
+        for value, labels in (("system", ("システムに従う", "Follow system")),
+                              ("light", ("ライト", "Light")), ("dark", ("ダーク", "Dark"))):
+            self.appearance.addItem(t(*labels), value)
+        self.appearance.setCurrentIndex(self.appearance.findData(self.data["appearance"]))
+        form.addRow(t("外観", "Appearance"), self.appearance)
         self.languages = {key: QLineEdit(self.data[key]) for key in ("langFrom", "langTo")}
         self.languages["langFrom"].setPlaceholderText(t("例: en", "e.g. en"))
         self.languages["langTo"].setPlaceholderText(t("例: ja", "e.g. ja"))
@@ -102,7 +107,7 @@ class SettingsDialog(QDialog):
         scroller.setWidgetResizable(True)
         scroller.setWidget(rules_page)
         tabs.addTab(scroller, t("本文の除外", "Text exclusions"))
-        tabs.addTab(self.font_tab(), t("文字サイズ", "Font size"))
+        tabs.addTab(self.font_tab(), t("フォント", "Fonts"))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText(t("保存", "Save"))
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("キャンセル", "Cancel"))
@@ -110,6 +115,25 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         font_ui.fit_dialog_font(self, self.fonts, window)
+        self.preferences.fonts_changed.connect(self.apply_font)
+
+    def apply_font(self):
+        font_ui.fit_dialog_font(self, self.fonts, self.parentWidget())
+
+    def family_picker(self, families, key, default_label):
+        picker = QComboBox()
+        picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        picker.setMinimumContentsLength(13)
+        picker.addItem(default_label, "")
+        for family in families:
+            picker.addItem(family, family)
+        saved = self.data[key]
+        index = picker.findData(saved)
+        if index < 0:
+            picker.addItem(self.translate(f"{saved}（未インストール）", f"{saved} (not installed)"), saved)
+            index = picker.count() - 1
+        picker.setCurrentIndex(index)
+        return picker
 
     def font_tab(self):
         t = self.translate
@@ -117,46 +141,64 @@ class SettingsDialog(QDialog):
         outer = QVBoxLayout(page)
         inner = QWidget()
         grid = QGridLayout(inner)
+        families = QFontDatabase.families()
+        common_label = t("共通の書体", "Common font family")
+        self.common_family = self.family_picker(families, fonts.COMMON_FAMILY, t("OS の既定", "System default"))
+        self.common_family.setAccessibleName(common_label)
+        common = QFormLayout()
+        common.addRow(common_label, self.common_family)
+        outer.addLayout(common)
         self.font_rows = {}
         language = 1 if self.data["language"] == "en" else 0
         for row, area in enumerate(fonts.AREAS):
             name, note = AREA_TEXT[area.id][language]
-            label = QLabel(f"{name}: {note}")
+            label = QLabel(name)
+            label.setToolTip(note)
             label.setWordWrap(True)
+            family = self.family_picker(families, fonts.FAMILY_BY_AREA[area.id], t("共通の書体を使う", "Use common font"))
+            family.setAccessibleName(t(f"{name}の書体", f"{name} font family"))
             box = spin(fonts.MINIMUM_PERCENT, fonts.MAXIMUM_PERCENT, self.data[area.key])
             box.setSuffix("%")
+            box.setAccessibleName(t(f"{name}の文字サイズ", f"{name} font size"))
             size = QLabel()
             sample = QLabel(t("見本 Aa あ 123", "Sample Aa 123"))
             reset = QPushButton(t(f"初期値 {area.default}%", f"Default {area.default}%"))
             box.valueChanged.connect(lambda _=0, area=area: self.show_font_row(area))
+            family.currentIndexChanged.connect(lambda _=0, area=area: self.show_font_row(area))
+            self.common_family.currentIndexChanged.connect(lambda _=0, area=area: self.show_font_row(area))
             reset.clicked.connect(lambda _=False, area=area: self.font_rows[area.id][0].setValue(area.default))
-            for column, widget in enumerate((label, box, size, sample, reset)):
+            for column, widget in enumerate((label, family, box, size, sample, reset)):
                 grid.addWidget(widget, row, column)
-            grid.setColumnStretch(0, 1)
-            self.font_rows[area.id] = (box, size, sample)
+            self.font_rows[area.id] = (box, size, sample, family)
             self.show_font_row(area)
+        grid.setColumnStretch(1, 1)
         scroller = QScrollArea()
         scroller.setWidgetResizable(True)
         scroller.setWidget(inner)
         outer.addWidget(scroller, 1)
         everything = QPushButton(t("すべて初期値へ戻す", "Reset all to defaults"))
-        everything.clicked.connect(lambda: [self.font_rows[area.id][0].setValue(area.default)
-                                            for area in fonts.AREAS])
+        everything.clicked.connect(self.reset_fonts)
         outer.addWidget(everything, 0, Qt.AlignmentFlag.AlignLeft)
-        exceptions = QLabel(t("次は、文字サイズを変えられません: ファイルを選ぶ窓、ウィンドウの題名、起動時の失敗を知らせる窓。"
-                              "設定画面は、画面に収まる大きさに自動で縮みます。",
-                              "These cannot change size: file dialogs, window titles, and startup error messages. "
-                              "The Settings window shrinks automatically to fit the screen."))
+        exceptions = QLabel(t("書体と文字サイズの設定はアプリ内の表示に適用されます。",
+                              "Font settings apply to text in the app."))
         exceptions.setWordWrap(True)
         outer.addWidget(exceptions)
         return page
 
+    def reset_fonts(self):
+        self.common_family.setCurrentIndex(0)
+        for area in fonts.AREAS:
+            box, _, _, family = self.font_rows[area.id]
+            box.setValue(area.default)
+            family.setCurrentIndex(0)
+
     def show_font_row(self, area):
-        box, size, sample = self.font_rows[area.id]
+        box, size, sample, family = self.font_rows[area.id]
         pt = self.fonts.pt(area.id, box.value())
         at_floor = area.floored and pt == fonts.FLOOR_PT and box.value() * self.fonts.base.pointSizeF() / 100 < pt
         size.setText(self.translate(f"{pt:g} pt（下限）", f"{pt:g} pt (minimum)") if at_floor else f"{pt:g} pt")
-        sample.setFont(self.fonts.font(area.id, box.value()))
+        sample.setFont(self.fonts.font(area.id, box.value(), family=family.currentData(),
+                                       common_family=self.common_family.currentData()))
 
     def service_tab(self):
         t = self.translate
@@ -383,11 +425,14 @@ class SettingsDialog(QDialog):
         data["rules"] = {key: field.isChecked() for key, field in self.checks.items()}
         data["rules"].update(edge_band=self.edge_range.value(), small_text=self.small_size.value(),
                              edge_cut=self.edge_cut.value())
-        # Font sizes: a row changed here is written; any other row keeps the latest saved value, so a
-        # save from another window is not undone.
+        # Merge only changed controls so a save from another window is not undone.
+        presentation = {"appearance": self.appearance.currentData(), fonts.COMMON_FAMILY: self.common_family.currentData()}
         for area in fonts.AREAS:
-            value = self.font_rows[area.id][0].value()
-            data[area.key] = value if value != self.font_opened[area.key] else self.preferences.data[area.key]
+            box, _, _, family = self.font_rows[area.id]
+            presentation[area.key] = box.value()
+            presentation[fonts.FAMILY_BY_AREA[area.id]] = family.currentData()
+        data.update({key: value if value != self.data[key] else self.preferences.data[key]
+                     for key, value in presentation.items()})
         try:
             self.preferences.save(data)
         except OSError as error:

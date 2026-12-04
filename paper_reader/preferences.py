@@ -15,21 +15,21 @@ from .paths import write_json
 from .translation import DEFAULT_PROFILE
 
 
+FONT_DEFAULTS = {area.key: area.default for area in fonts.AREAS} | fonts.FAMILY_DEFAULTS
+
 DEFAULTS = {
     "langFrom": "en",
     "langTo": "ja",
     "language": "ja",
+    "appearance": "system",
     "concurrency": 2,
     "backupCount": 5,
     "autoSave": True,
     "opacity": 40,
     "dialogSize": [486, 356],
     "rules": DEFAULT_RULES,
-    **{area.key: area.default for area in fonts.AREAS},
+    **FONT_DEFAULTS,
 }
-
-
-FONT_DEFAULTS = {area.key: area.default for area in fonts.AREAS}
 
 
 def bounded(value, default, low, high):
@@ -49,6 +49,8 @@ def load_preferences(path):
             settings[key] = raw[key]
     if settings["language"] not in ("ja", "en"):
         settings["language"] = "ja"
+    if settings["appearance"] not in ("system", "light", "dark"):
+        settings["appearance"] = DEFAULTS["appearance"]
     settings["concurrency"] = bounded(settings["concurrency"], 2, 1, 8)
     settings["backupCount"] = bounded(settings["backupCount"], 5, 0, 200)
     settings["opacity"] = bounded(settings["opacity"], 40, 0, 100)
@@ -87,6 +89,7 @@ def load_preferences(path):
 class Preferences(QObject):
     changed = Signal()
     fonts_changed = Signal()
+    appearance_changed = Signal()
 
     def __init__(self, directory):
         super().__init__()
@@ -95,14 +98,15 @@ class Preferences(QObject):
         self.data = load_preferences(self.path)
 
     def save(self, data):
-        # A font size equal to its default is not written, so a later release can change the default
-        # for everyone who never chose a value; the in-memory copy keeps all eight keys.
+        # Keep the defaults implicit on disk so they can evolve for users who have not customized them.
         written = {key: value for key, value in data.items()
                    if not (key in FONT_DEFAULTS and value == FONT_DEFAULTS[key])}
         write_json(self.path, written)
         old = self.data
         self.data = data
         self.changed.emit()
+        if old.get("appearance") != data.get("appearance"):
+            self.appearance_changed.emit()
         if any(old.get(key) != data.get(key) for key in FONT_DEFAULTS):
             self.fonts_changed.emit()
 

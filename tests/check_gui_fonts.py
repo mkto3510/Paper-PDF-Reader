@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import QRect, QSize
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QMenuBar, QPushButton, QWidget
 
@@ -58,6 +58,10 @@ def check_preferences(root):
     path.write_text(json.dumps({"language": "en", "opacity": 70}), encoding="utf-8")
     loaded = load_preferences(path)
     assert loaded["language"] == "en" and loaded["opacity"] == 70 and loaded["fontOutline"] == 130
+    assert loaded["appearance"] == "system" and loaded["fontFamily"] == loaded["fontNotesFamily"] == ""
+    path.write_text(json.dumps({"appearance": "other", "fontFamily": 123, "fontNotesFamily": "Missing"}), encoding="utf-8")
+    loaded = load_preferences(path)
+    assert loaded["appearance"] == "system" and loaded["fontFamily"] == "" and loaded["fontNotesFamily"] == "Missing"
 
 
 def check_arithmetic():
@@ -145,7 +149,7 @@ def check_settings_dialog(app, root):
         events = []
         control.preferences.fonts_changed.connect(lambda: events.append("fonts"))
         dialog = SettingsDialog(window)
-        assert dialog.tabs.count() == 4 and dialog.tabs.tabText(3) == "文字サイズ"
+        assert dialog.tabs.count() == 4 and dialog.tabs.tabText(3) == "フォント"
         for area in fonts.AREAS:
             box = dialog.font_rows[area.id][0]
             assert (box.minimum(), box.maximum(), box.value()) == (50, 300, area.default), area.id
@@ -197,6 +201,52 @@ def check_settings_dialog(app, root):
             assert warning.call_count == 1
         assert control.preferences.data["fontTab"] == 100 and not events
         failing.close()
+    finally:
+        control.shutdown()
+
+
+def check_font_families(app, root):
+    fixed_base(app)
+    base = font_ui.process_base_font().family()
+    families = [name for name in QFontDatabase.families() if name != base]
+    if len(families) < 2:  # The Windows offscreen platform does not expose installed fonts.
+        return
+    common, notes = sorted(families, key=lambda name: name not in ("Arial", "Courier New", "Times New Roman"))[:2]
+    missing = "Uninstalled Paper Reader Test Font"
+    (root / "settings.json").write_text(json.dumps({"fontFamily": common, "fontNotesFamily": missing,
+                                                   "fontDialogFamily": notes}), encoding="utf-8")
+    control = Application(app, root)
+    try:
+        assert app.font().family() == notes
+        window = control.new_window()
+        assert window.font().family() == window.chrome.menus.font().family() == common
+        assert window.chrome.menus.font().pointSizeF() == BASE
+        if app.style().objectName() == "windows11":
+            assert isinstance(window.chrome.menus.style(), font_ui.MenuBarFontStyle)
+        assert control.fonts.font("notes").family() == common
+        first, second = SettingsDialog(window), SettingsDialog(window)
+        first_notes = first.font_rows["notes"]
+        assert first_notes[3].currentData() == missing
+        first_notes[3].setCurrentIndex(first_notes[3].findData(notes))
+        assert first_notes[2].font().family() == notes
+        assert first_notes[2].font().pointSizeF() == 11.5
+        first.commit()
+        second.common_family.setCurrentIndex(0)
+        second.commit()
+        assert load_preferences(control.preferences.path)["fontNotesFamily"] == notes
+        assert control.fonts.font("notes").family() == notes
+        assert window.font().family() == window.chrome.menus.font().family() == base
+        assert window.chrome.menus.proxy_style is None
+
+        dialog = SettingsDialog(window)
+        dialog.reset_fonts()
+        assert dialog.font_rows["notes"][3].currentData() == ""
+        dialog.reject()
+        assert control.fonts.font("notes").family() == notes
+        dialog = SettingsDialog(window)
+        dialog.reset_fonts()
+        dialog.commit()
+        assert app.font().family() == control.fonts.font("notes").family() == base
     finally:
         control.shutdown()
 
@@ -556,6 +606,8 @@ if __name__ == "__main__":
     check_base_font_taken_once(app)
     with TemporaryDirectory() as work:
         check_settings_dialog(app, Path(work).resolve())
+    with TemporaryDirectory() as work:
+        check_font_families(app, Path(work).resolve())
     with TemporaryDirectory() as work:
         check_settings_dialog_fits_screen(app, Path(work).resolve())
     with TemporaryDirectory() as work:

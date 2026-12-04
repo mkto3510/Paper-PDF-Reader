@@ -24,6 +24,7 @@ class Notes(QWidget):
         self.pane = pane
         self.cards, self.colors = {}, {}
         self.pending_comments, self.drafts = {}, {}
+        self.expanded_sources = set()
         self.filters = set()
         self.keys, self.rows, self.tops = [], {}, [0]
         self.heights = {}
@@ -245,6 +246,7 @@ class Notes(QWidget):
             self.remove_card(key)
         self.drafts.clear()
         self.pending_comments.clear()
+        self.expanded_sources.clear()
         self.heights.clear()
         self.membership.clear()
         self.dirty.clear()
@@ -298,6 +300,7 @@ class Notes(QWidget):
             if note is None:
                 self.pending_comments.pop(key, None)
                 self.drafts.pop(key, None)
+                self.expanded_sources.discard(key)
                 self.heights.pop(key, None)
             elif self.pending_comments.get(key) == note["comment"]:
                 self.pending_comments.pop(key, None)

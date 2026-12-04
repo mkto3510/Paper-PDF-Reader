@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -32,7 +32,9 @@ class Application:
         # The base font must be read before the first setFont; the saved dialog size is applied before
         # any window exists, and again whenever a font size is saved.
         self.fonts = font_ui.AreaFonts(font_ui.process_base_font(), self.preferences)
+        self.apply_appearance()
         self.apply_dialog_font()
+        self.preferences.appearance_changed.connect(self.apply_appearance)
         self.preferences.fonts_changed.connect(self.apply_dialog_font)
         self.windows = []
         self.documents = Documents(self.preferences, self.has_comment_drafts)
@@ -43,6 +45,14 @@ class Application:
 
     def apply_dialog_font(self):
         self.app.setFont(self.fonts.font("dialog"))
+
+    def apply_appearance(self):
+        hints = self.app.styleHints()
+        scheme = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
+        if appearance := scheme.get(self.preferences.data["appearance"]):
+            hints.setColorScheme(appearance)
+        else:
+            hints.unsetColorScheme()
 
     def new_window(self):
         window = Reader(self)
@@ -105,7 +115,8 @@ class Application:
         self.receive_paths(paths)
 
     def shutdown(self):
-        self.app.setFont(self.fonts.base_font())
+        self.app.setFont(font_ui.process_base_font())
+        self.app.styleHints().unsetColorScheme()
         if self.server:
             self.server.close()
         for doc in tuple(self.documents.items.values()):

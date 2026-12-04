@@ -1,5 +1,6 @@
 """Regression checks for the Windows chrome and large annotation lists."""
 
+import json
 from math import ceil
 from multiprocessing import freeze_support
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import pymupdf as mu
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QStatusBar, QTabWidget, QTextBrowser
 
@@ -31,7 +33,7 @@ def wait(predicate, description):
     raise AssertionError(description)
 
 
-def make_annotated_pdf(path, count):
+def make_annotated_pdf(path, count, *, first_has_comment=True):
     with mu.open() as document:
         for start in range(0, count, 25):
             page = document.new_page()
@@ -40,7 +42,8 @@ def make_annotated_pdf(path, count):
                 page.insert_text((55, y), f"Paragraph {index}. A test excerpt for the annotation.")
                 highlight = page.add_highlight_annot(mu.Rect(55, y - 12, 247, y + 2))
                 highlight.set_colors(stroke=(1, 0, 0) if index % 2 else (1, .83, 0))
-                highlight.set_info(content="This comment wraps when the sidebar is narrow. " * 12)
+                if index or first_has_comment:
+                    highlight.set_info(content="This comment wraps when the sidebar is narrow. " * 12)
                 highlight.update()
         document.save(path)
 
@@ -252,10 +255,12 @@ def check_card_editor(panel, key, doc):
     assert editor.toPlainText() == saved and not editor.document().isModified()
 
 
-def exercise(app, folder, count):
+def exercise(app, folder, count, light=False):
     path = folder / f"{count}-annotations.pdf"
     make_annotated_pdf(path, count)
     control = Application(app, folder)
+    if light:
+        control.preferences.save(control.preferences.data | {"appearance": "light"})
     control.preferences.data["autoSave"] = False
     try:
         window = control.new_window()
@@ -382,14 +387,85 @@ def exercise(app, folder, count):
         control.shutdown()
 
 
+def check_appearance(app, folder):
+    system = app.styleHints().colorScheme()
+    if app.platformName() != "windows" or system == Qt.ColorScheme.Unknown:
+        return
+    initial, alternate = ("light", "dark") if system == Qt.ColorScheme.Dark else ("dark", "light")
+    schemes = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
+    settings = folder / "settings.json"
+    settings.write_text(json.dumps({"appearance": initial}), encoding="utf-8")
+    pdf = folder / "appearance.pdf"
+    make_annotated_pdf(pdf, 26, first_has_comment=False)
+    control = Application(app, folder)
+    try:
+        assert app.styleHints().colorScheme() == schemes[initial]
+        window, other = control.new_window(), control.new_window()
+        window.open_paths([str(pdf)])
+        wait(lambda: window.pane and len(window.pane.notes.keys) == 26, "The appearance fixture did not load")
+        pane = window.pane
+        pane.show_sidebar("notes", True)
+        first = pane.notes.keys[0]
+        pane.pick_note(first)
+        wait(lambda: first in pane.notes.cards and pane.notes.cards[first].source.isVisible(),
+             "The annotation without a comment did not display its original text")
+        assert pane.notes.cards[first].source_toggle.isHidden()
+        key = pane.notes.keys[-1]
+        pane.pick_note(key)
+        wait(lambda: key in pane.notes.cards and pane.notes.cards[key].source.text(), "The excerpt did not load")
+        card = pane.notes.cards[key]
+        assert card.editor.isVisible() and card.source.isHidden() and card.source_toggle.isVisible()
+        card.source_toggle.click()
+        assert card.source.isVisible() and card.source.y() > card.editor.y()
+        card.source_toggle.click()
+        assert card.source.isHidden()
+        card.source_toggle.click()
+        role = QPalette.ColorRole.Text
+        gray = {"light": "#555555", "dark": "#bbbbbb"}
+        assert card.source.text_palette().color(role).name() == gray[initial]
+        card.editor.insertPlainText(" draft")
+        draft = card.editor.toPlainText()
+        position = pane.view.location()
+        icons = [reader.actions["open"][0].icon().cacheKey() for reader in (window, other)]
+
+        dialog = SettingsDialog(other)
+        dialog.appearance.setCurrentIndex(dialog.appearance.findData(alternate))
+        dialog.reject()
+        assert app.styleHints().colorScheme() == schemes[initial]
+        dialog = SettingsDialog(other)
+        dialog.appearance.setCurrentIndex(dialog.appearance.findData(alternate))
+        dialog.commit()
+        assert json.loads(settings.read_text(encoding="utf-8"))["appearance"] == alternate
+        assert app.styleHints().colorScheme() == schemes[alternate]
+        wait(lambda: all(reader.actions["open"][0].icon().cacheKey() != before
+                         for reader, before in zip((window, other), icons)), "The open windows kept their previous icons")
+        assert card.source.text_palette().color(role).name() == gray[alternate]
+        assert card.source.isVisible()
+        assert card.comment.text_palette().color(role) != card.source.text_palette().color(role)
+        assert card.editor.palette().color(role) != card.source.text_palette().color(role)
+        assert pane.view.location() == position
+        assert card.editor.toPlainText() == draft and card.editor.document().isModified()
+
+        dialog = SettingsDialog(other)
+        dialog.appearance.setCurrentIndex(dialog.appearance.findData("system"))
+        dialog.commit()
+        assert app.styleHints().colorScheme() == system
+        assert json.loads(settings.read_text(encoding="utf-8"))["appearance"] == "system"
+        card.cancel_edit()
+        window.close()
+        other.close()
+    finally:
+        control.shutdown()
+
+
 def main():
     app = QApplication([])
     app.setApplicationName("Paper PDF Viewer")
-    if "--light" in sys.argv:
-        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    with TemporaryDirectory() as folder:
+        check_appearance(app, Path(folder).resolve())
     for count in (200, 500):
         with TemporaryDirectory() as folder:
-            exercise(app, Path(folder).resolve(), count)
+            exercise(app, Path(folder).resolve(), count, light="--light" in sys.argv)
     print("PASS chrome and annotation regressions")
 
 
