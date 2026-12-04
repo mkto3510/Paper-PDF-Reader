@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
 
 from . import font_ui, fonts
 from .analysis_rules import LABELS, RULES
+from .chrome_setup_dialog import ChromeSetupDialog
+from .chrome_translation import CHROME_PROFILE_ID
 from .dialog_helpers import ask, spin, warn
-from .translation import DEFAULT_PROFILE, request_url
+from .translation import DEFAULT_PROFILE, profile_name, request_url
 
 
 AREA_TEXT = {
@@ -207,16 +209,30 @@ class SettingsDialog(QDialog):
         top = QHBoxLayout()
         self.profiles = QComboBox()
         top.addWidget(self.profiles, 1)
-        for ja, en, callback in (("追加", "Add", lambda: self.add_profile(False)),
-                                  ("複製", "Duplicate", lambda: self.add_profile(True)),
-                                  ("削除", "Delete", self.remove_profile)):
+        for name, ja, en, callback in (("add", "追加", "Add", lambda: self.add_profile(False)),
+                                       ("duplicate", "複製", "Duplicate", lambda: self.add_profile(True)),
+                                       ("remove", "削除", "Delete", self.remove_profile)):
             button = QPushButton(t(ja, en))
             button.clicked.connect(callback)
+            setattr(self, f"{name}_profile_button", button)
             top.addWidget(button)
         form.addRow(top)
         self.use_profile = QCheckBox(t("このプロファイルを翻訳に使う", "Use this profile for translation"))
         self.use_profile.toggled.connect(self.use_profile_toggled)
         form.addRow(self.use_profile)
+        self.chrome_fields = QWidget()
+        chrome_form = QFormLayout(self.chrome_fields)
+        chrome_form.setContentsMargins(0, 0, 0, 0)
+        self.preserve_line_breaks = QCheckBox(t("原文の改行を保つ", "Keep source line breaks"))
+        chrome_form.addRow(self.preserve_line_breaks)
+        prepare = QPushButton(t("準備する", "Prepare"))
+        prepare.clicked.connect(self.prepare_chrome)
+        chrome_form.addRow(prepare)
+        form.addRow(self.chrome_fields)
+        self.openai_fields = QWidget()
+        form.addRow(self.openai_fields)
+        form = QFormLayout(self.openai_fields)
+        form.setContentsMargins(0, 0, 0, 0)
         self.fields = {key: QLineEdit() for key in ("name", "endpoint", "apiKey")}
         self.fields["name"].textChanged.connect(self.name_edited)
         self.fields["apiKey"].setEchoMode(QLineEdit.EchoMode.Password)
@@ -269,6 +285,9 @@ class SettingsDialog(QDialog):
         if self.profile_key is None:
             return
         profile = self.data["profiles"][self.profile_key]
+        if self.profile_key == CHROME_PROFILE_ID:
+            profile["preserveLineBreaks"] = self.preserve_line_breaks.isChecked()
+            return
         profile.update({key: field.text() for key, field in self.fields.items()})
         profile["model"] = self.model.currentText()
         profile["temperature"] = self.temperature.value()
@@ -279,6 +298,20 @@ class SettingsDialog(QDialog):
     def show_profile(self, key):
         self.profile_key = key
         profile = self.data["profiles"][key]
+        chrome = key == CHROME_PROFILE_ID
+        self.chrome_fields.setVisible(chrome)
+        self.openai_fields.setVisible(not chrome)
+        self.duplicate_profile_button.setEnabled(not chrome)
+        self.remove_profile_button.setEnabled(not chrome)
+        active = key == self.active_profile
+        blocked = self.use_profile.blockSignals(True)
+        self.use_profile.setChecked(active)
+        self.use_profile.blockSignals(blocked)
+        # Exactly one profile is always in use, so the box can only be turned on.
+        self.use_profile.setEnabled(not active)
+        if chrome:
+            self.preserve_line_breaks.setChecked(profile["preserveLineBreaks"])
+            return
         for name, widget in self.fields.items():
             widget.setText(profile[name])
         self.model.clear()
@@ -290,12 +323,6 @@ class SettingsDialog(QDialog):
         extra = profile["extra"]
         self.prompts["extra"].setPlainText(extra if isinstance(extra, str) else json.dumps(extra, ensure_ascii=False, indent=2))
         self.service_status.clear()
-        active = key == self.active_profile
-        blocked = self.use_profile.blockSignals(True)
-        self.use_profile.setChecked(active)
-        self.use_profile.blockSignals(blocked)
-        # Exactly one profile is always in use, so the box can only be turned on.
-        self.use_profile.setEnabled(not active)
 
     def profile_label(self, key, name):
         mark = self.translate(" （使用中）", " (in use)") if key == self.active_profile else ""
@@ -312,14 +339,17 @@ class SettingsDialog(QDialog):
             self.use_profile.setEnabled(False)
             for index in range(self.profiles.count()):
                 key = self.profiles.itemData(index)
-                name = self.fields["name"].text() if key == self.profile_key else self.data["profiles"][key]["name"]
+                if key == self.profile_key and key != CHROME_PROFILE_ID:
+                    name = self.fields["name"].text()
+                else:
+                    name = profile_name(self.data["profiles"][key], self.translate)
                 self.profiles.setItemText(index, self.profile_label(key, name))
 
     def reset_profiles(self, current):
         self.profiles.blockSignals(True)
         self.profiles.clear()
         for key, profile in self.data["profiles"].items():
-            self.profiles.addItem(self.profile_label(key, profile["name"]), key)
+            self.profiles.addItem(self.profile_label(key, profile_name(profile, self.translate)), key)
         self.profiles.setCurrentIndex(self.profiles.findData(current))
         self.profiles.blockSignals(False)
         self.show_profile(current)
@@ -331,6 +361,7 @@ class SettingsDialog(QDialog):
 
     def profile_selected(self, index):
         if index >= 0:
+            self.stop_test()
             self.store_profile()
             self.show_profile(self.profiles.itemData(index))
 
@@ -344,7 +375,7 @@ class SettingsDialog(QDialog):
 
     def remove_profile(self):
         t = self.translate
-        if len(self.data["profiles"]) <= 1:
+        if len(self.data["profiles"]) <= 2:
             self.service_status.setText(t("最後のプロファイルは削除できません。", "The last profile cannot be deleted."))
             return
         name = self.fields["name"].text()
@@ -357,6 +388,15 @@ class SettingsDialog(QDialog):
             self.active_profile = remaining
         self.profile_key = None
         self.reset_profiles(remaining)
+
+    def prepare_chrome(self):
+        pair = tuple(field.text().strip() for field in self.languages.values())
+        if not all(pair):
+            warn(self, self.translate("翻訳設定", "Translation settings"),
+                 self.translate("原文の言語と翻訳先の言語を入力してください。", "Enter the source and target languages."))
+            self.tabs.setCurrentIndex(0)
+            return
+        ChromeSetupDialog(self, self.preferences, self.translations, pair, start=True).open()
 
     def test_connection(self):
         t = self.translate
@@ -399,6 +439,8 @@ class SettingsDialog(QDialog):
                  t("原文の言語と翻訳先の言語を入力してください。", "Enter the source and target languages."))
             return
         for key, profile in data["profiles"].items():
+            if key == CHROME_PROFILE_ID:
+                continue
             try:
                 request_url(profile["endpoint"])
                 if not profile["name"].strip() or not profile["model"].strip():

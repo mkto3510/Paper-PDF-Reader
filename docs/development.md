@@ -5,7 +5,7 @@
 **要点**
 
 - Windows x64 の Python 3.12 で、プロジェクトの中に `.venv` を作って使います。
-- 試験は `tests/check_*.py` の 13 本です。GitHub Actions でも同じものを実行します。
+- 試験は `tests/check_*.py` の 14 本です。GitHub Actions でも同じものを実行します。
 - 配布物は `build.ps1` 1 つで作ります。ポータブル版とインストーラー版が `release` にできます。
 
 ## 目次
@@ -78,6 +78,7 @@ $env:PYTHONUTF8 = '1'; $env:PYTHONPATH = '.'; $env:QT_QPA_PLATFORM = 'offscreen'
 | `check_arrow_navigation.py` | 矢印キーでのページ送りとスクロール |
 | `check_batch_notes.py` | 注釈一覧での複数選択と、3 種類のまとめて操作 |
 | `check_chrome_notes.py` | メニュー・ツールバーと、注釈が多いときの一覧 |
+| `check_chrome_translation.py` | Chrome 翻訳の準備、ローカル通信、改行設定と注釈への反映 |
 | `check_citations_viewport.py` | 引用への移動と、表示位置がずれないこと |
 | `check_gui_fonts.py` | 部位ごとの文字サイズ |
 | `check_layout_dialog.py` | 段の読み順、ハイライトの形、編集の流れ |

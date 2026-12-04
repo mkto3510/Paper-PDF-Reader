@@ -43,6 +43,7 @@ try {
         '--collect-binaries', 'pymupdf',
         '--collect-binaries', 'paddle', '--copy-metadata', 'paddlepaddle',
         '--add-data', ('{0}:paper_reader/icons' -f (Join-Path $PSScriptRoot 'paper_reader\icons')),
+        '--add-data', ('{0}:paper_reader/chrome_translation_page' -f (Join-Path $PSScriptRoot 'paper_reader\chrome_translation_page')),
         'run_reader.py'
     ) + $modelArgs)
 } finally {
@@ -51,7 +52,10 @@ try {
 }
 $appDirectory = Join-Path $PSScriptRoot 'dist\PaperPdfViewer'
 $runtime = Join-Path $appDirectory '_internal'
-foreach ($dependency in @('python312.dll', 'PySide6\plugins\platforms\qwindows.dll')) {
+foreach ($dependency in @('python312.dll', 'PySide6\plugins\platforms\qwindows.dll',
+                          'paper_reader\chrome_translation_page\index.html',
+                          'paper_reader\chrome_translation_page\page.js',
+                          'paper_reader\chrome_translation_page\page.css')) {
     if (-not (Test-Path -LiteralPath (Join-Path $runtime $dependency))) {
         throw "Runtime file missing from the bundle: $dependency"
     }

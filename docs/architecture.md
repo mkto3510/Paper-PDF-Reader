@@ -34,11 +34,12 @@
           │                         └───────────────────────────┘
           │ 選んだ文章                          │
           ↓                                     ↓ ページ画像
- 翻訳サービス（OpenAI 互換 API）          PP-DocLayout-S（端末内で推論）
+ 翻訳サービス（OpenAI 互換 API・Chrome）   PP-DocLayout-S（端末内で推論）
 ```
 
 - 画面のプログラムは、MuPDF を直接呼びません。`session.PdfSession` を通して子プロセスに要求を送り、結果を受け取ります。
-- 翻訳は Qt の通信機能（`QNetworkAccessManager`）で行います。
+- プレビューと注釈は `translation.Translations` のキューを共有します。OpenAI 互換サービスへの通信には `QNetworkAccessManager` を使います。
+- Chrome の起動、専用プロファイル、ループバック通信は `chrome_translation` が管理します。同梱の `chrome_translation_page` が Chrome の Translator API を呼びます。
 
 ## 2. モジュールの一覧
 
@@ -72,7 +73,8 @@
 |  | `doclayout` | PP-DocLayout-S の推論と座標の変換 |
 |  | `citations` / `captions` | 引用と参考文献、図表の見出しの検出 |
 |  | `search` | 文書内検索 |
-| 翻訳 | `translation` | 翻訳サービスのプロファイルと翻訳の実行 |
+| 翻訳 | `translation` | 共通の翻訳キューと OpenAI 互換サービス |
+|  | `chrome_translation` / `chrome_setup_dialog` | Chrome との通信と初回準備の案内 |
 
 ## 3. PDF の処理を受け持つプロセス
 

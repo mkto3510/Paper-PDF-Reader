@@ -1,13 +1,16 @@
-"""Saved OpenAI-compatible services and transferable translation jobs."""
+"""Saved services and the translation queue shared by previews and annotations."""
 
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 
 from PySide6.QtCore import QByteArray, QObject, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+from .chrome_translation import CHROME_PROFILE_NAME, ChromeTranslations
 
 DEFAULT_PROFILE = {
     "name": "LM Studio",
@@ -20,6 +23,14 @@ DEFAULT_PROFILE = {
     "stream": True,
     "extra": {},
 }
+
+
+def is_chrome(profile):
+    return profile.get("provider") == "chrome"
+
+
+def profile_name(profile, translate):
+    return translate(*CHROME_PROFILE_NAME) if is_chrome(profile) else profile["name"]
 
 
 def request_url(endpoint, models=False):
@@ -104,6 +115,11 @@ class Request:
     lang_to: str
 
 
+@dataclass
+class Attempt:
+    cancel: object = None
+
+
 class Job(QObject):
     changed = Signal()
 
@@ -114,9 +130,11 @@ class Job(QObject):
         self.state = "waiting"
         self.output = ""
         self.error = ""
+        self.needs_setup = False
 
-    def set_state(self, state, output="", error=""):
+    def set_state(self, state, output="", error="", *, needs_setup=False):
         self.state, self.output, self.error = state, output, error
+        self.needs_setup = needs_setup
         self.changed.emit()
 
     def cancel(self):
@@ -129,42 +147,102 @@ class Job(QObject):
 class Translations(QObject):
     def __init__(self, parent, limit=2):
         super().__init__(parent)
-        self.network = QNetworkAccessManager(self)
+        self.openai = OpenAITranslations(self)
+        self.chrome = ChromeTranslations(self, parent.preferences.directory)
         self.limit = limit
         self.waiting = deque()
         self.active = {}
+        self.pumping = False
+        self.closed = False
 
     def create(self, profile, source, settings):
-        from copy import deepcopy
         source_request = Request(deepcopy(profile), source, settings["langFrom"], settings["langTo"])
         return Job(self, source_request)
 
+    def check(self, profile, source, settings, callback):
+        if is_chrome(profile):
+            return self.chrome.check((settings["langFrom"], settings["langTo"]), callback)
+        error = self.openai.validate(profile, source, settings["langFrom"], settings["langTo"])
+        callback(error, False)
+        return lambda: None
+
     def enqueue(self, job):
-        if job in self.active or job in self.waiting:
+        if self.closed or job in self.active or job in self.waiting:
             return
-        job.set_state("waiting")
         self.waiting.append(job)
+        job.set_state("waiting")
         self.pump()
 
     def cancel(self, job):
         if job in self.waiting:
             self.waiting.remove(job)
-        reply = self.active.pop(job, None)
-        if reply is not None:
-            reply.abort()
+        attempt = self.active.pop(job, None)
+        if attempt is not None and attempt.cancel is not None:
+            attempt.cancel()
         job.set_state("canceled")
         self.pump()
 
     def pump(self):
-        while self.waiting and len(self.active) < self.limit:
-            job = self.waiting.popleft()
-            try:
-                request, payload = chat_request(job.request.profile, job.request.source,
-                                                job.request.lang_from, job.request.lang_to)
-            except (TypeError, ValueError) as error:
-                job.set_state("failed", error=str(error))
-                continue
-            self._start(job, request, payload)
+        if self.closed or self.pumping:
+            return
+        self.pumping = True
+        try:
+            while self.waiting and len(self.active) < self.limit:
+                chrome_busy = any(is_chrome(job.request.profile) for job in self.active)
+                job = next((item for item in self.waiting if not chrome_busy or not is_chrome(item.request.profile)), None)
+                if job is None:
+                    break
+                self.waiting.remove(job)
+                self._start(job)
+        finally:
+            self.pumping = False
+
+    def _start(self, job):
+        attempt = self.active[job] = Attempt()
+        job.set_state("running")
+        if self.active.get(job) is not attempt:
+            return
+
+        def progress(output):
+            if self.active.get(job) is attempt:
+                job.set_state("running", output)
+
+        def done(output, error, needs_setup=False):
+            if self.active.get(job) is attempt:
+                self.active.pop(job)
+                job.set_state("failed" if error else "finished", output, error, needs_setup=needs_setup)
+                self.pump()
+
+        backend = self.chrome if is_chrome(job.request.profile) else self.openai
+        attempt.cancel = backend.start(job.request, progress, done)
+        if self.active.get(job) is not attempt:
+            attempt.cancel()
+
+    def models(self, profile, callback):
+        return self.openai.models(profile, callback)
+
+    def prepare_chrome(self, pair, language, callback):
+        return self.chrome.prepare(pair, language, callback)
+
+    def shutdown(self):
+        self.closed = True
+        for job in tuple(self.waiting) + tuple(self.active):
+            self.cancel(job)
+        self.chrome.shutdown()
+
+
+class OpenAITranslations(QObject):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.network = QNetworkAccessManager(self)
+
+    @staticmethod
+    def validate(profile, source, lang_from, lang_to):
+        try:
+            chat_request(profile, source, lang_from, lang_to)
+        except (TypeError, ValueError):
+            return "Check the translation service URL in Settings."
+        return "" if profile["model"].strip() else "Choose a translation model in Settings."
 
     def models(self, profile, callback):
         """List the service's models. Returns a function that abandons the request without calling back."""
@@ -203,14 +281,41 @@ class Translations(QObject):
         reply.finished.connect(done)
         return abandon
 
-    def _start(self, job, request, payload, redirects=0):
-        reply = self.network.post(request, QByteArray(payload))
-        self.active[job] = reply
+    def start(self, source, progress, done):
+        try:
+            request, payload = chat_request(source.profile, source.source, source.lang_from, source.lang_to)
+        except (TypeError, ValueError) as error:
+            done("", str(error))
+            return lambda: None
+
+        current = None
+
+        def start_request(request, redirects):
+            nonlocal current
+            reply = self.network.post(request, QByteArray(payload))
+            current = reply
+            self._read_reply(reply, request, redirects, lambda: current is reply, start_request, progress, complete)
+
+        def complete(text, error):
+            nonlocal current
+            current = None
+            done(text, error)
+
+        def cancel():
+            nonlocal current
+            reply, current = current, None
+            if reply is not None:
+                reply.abort()
+
+        start_request(request, 0)
+        return cancel
+
+    @staticmethod
+    def _read_reply(reply, request, redirects, is_current, start_request, progress, complete):
         buffer = bytearray()
         chunks = []
         service_error = ""
         streamed = False
-        job.set_state("running")
 
         def parse_data(line):
             nonlocal service_error
@@ -231,7 +336,7 @@ class Translations(QObject):
 
         def read():
             nonlocal streamed
-            if self.active.get(job) is not reply:
+            if not is_current():
                 return
             buffer.extend(bytes(reply.readAll()))
             mime = reply.header(QNetworkRequest.KnownHeaders.ContentTypeHeader)
@@ -244,17 +349,16 @@ class Translations(QObject):
             for line in lines:
                 parse_data(line.strip())
             if len(chunks) != count:
-                job.set_state("running", "".join(chunks))
+                progress("".join(chunks))
 
         def done():
-            if self.active.get(job) is not reply:
+            if not is_current():
                 reply.deleteLater()
                 return
             read()
-            if self.active.get(job) is not reply:
+            if not is_current():
                 reply.deleteLater()
                 return
-            self.active.pop(job)
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             if status in REDIRECT_STATUSES and redirects < MAX_REDIRECTS:
                 # (PySide6 returns None for the typed Location header, so read the raw one.)
@@ -265,7 +369,7 @@ class Translations(QObject):
                     reply.deleteLater()
                     moved = QNetworkRequest(request)
                     moved.setUrl(target)
-                    self._start(job, moved, payload, redirects + 1)
+                    start_request(moved, redirects + 1)
                     return
             if streamed and buffer:
                 parse_data(buffer.strip())
@@ -282,8 +386,7 @@ class Translations(QObject):
             reply.deleteLater()
             if not text:
                 error = error or "Empty translation."
-            job.set_state("failed" if error else "finished", text, error)
-            self.pump()
+            complete(text, error)
 
         reply.readyRead.connect(read)
         reply.finished.connect(done)

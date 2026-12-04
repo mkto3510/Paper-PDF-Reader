@@ -221,7 +221,10 @@ class Card(QFrame):
                      "failed": t("翻訳に失敗しました", "Translation failed")}.get(job.state, "")
             self.state.setText("\n".join(part for part in (label, job.output, self.pane.preferences.localize(job.error))
                                          if part))
-            self.job_action.setText(t("再試行", "Retry") if job.state == "failed" else t("取り消す", "Cancel"))
+            if job.needs_setup:
+                self.job_action.setText(t("Chrome 翻訳を準備", "Prepare Chrome translation"))
+            else:
+                self.job_action.setText(t("再試行", "Retry") if job.state == "failed" else t("取り消す", "Cancel"))
         self.update()
 
     def toggle_source(self):
@@ -260,6 +263,20 @@ class Card(QFrame):
         self.editor.setFocus()
 
     def job_clicked(self):
-        job = self.pane.document.jobs.get(self.pane.document.targets(self.key))
+        document = self.pane.document
+        targets = document.targets(self.key)
+        job = document.jobs.get(targets)
         if job:
-            job.retry() if job.state == "failed" else job.cancel()
+            if job.needs_setup:
+                request = job.request
+                dialog = self.pane.prepare_chrome((request.lang_from, request.lang_to), start=True)
+
+                def prepared():
+                    if document.jobs.get(targets) is job and job.needs_setup:
+                        job.set_state("failed", error="Chrome translation is ready. Retry the translation.")
+
+                dialog.prepared.connect(prepared)
+            elif job.state == "failed":
+                job.retry()
+            else:
+                job.cancel()

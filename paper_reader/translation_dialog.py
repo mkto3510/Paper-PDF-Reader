@@ -11,10 +11,12 @@ from PySide6.QtWidgets import (
 
 from .analysis_rules import LABELS
 from .annotation_card import COLORS
+from .chrome_translation import CHROME_PROFILE_ID
 from .dialog_helpers import ask, dialog_corner
 from .icons import swatch
 from .preferences import DEFAULTS
 from .sidebar import ButtonGrid
+from .translation import is_chrome, profile_name
 
 
 class TranslationDialog(QDialog):
@@ -27,6 +29,7 @@ class TranslationDialog(QDialog):
         self.translations = self.document.store.translations
         self.choices, self.key = choices, key
         self.job = None
+        self.preflight = None
         self.selected = choices[0] if choices else None
         self.source_drafts = {}
         self.source_mode = False
@@ -62,7 +65,7 @@ class TranslationDialog(QDialog):
         form.addRow(t("訳文・コメント", "Translation or comment"), self.output)
         self.profile = QComboBox()
         for identifier, profile in self.preferences.data["profiles"].items():
-            self.profile.addItem(profile["name"], identifier)
+            self.profile.addItem(profile_name(profile, t), identifier)
         self.profile.setCurrentIndex(self.profile.findData(self.preferences.data["activeProfile"]))
         form.addRow(t("翻訳サービス", "Translation service"), self.profile)
         self.color = None
@@ -103,6 +106,11 @@ class TranslationDialog(QDialog):
         self.status = QLabel()
         self.status.setWordWrap(True)
         controls.addWidget(self.status)
+        self.prepare_button = QPushButton(t("Chrome 翻訳を準備", "Prepare Chrome translation"))
+        self.prepare_button.hide()
+        self.prepare_button.clicked.connect(self.prepare_chrome)
+        self.profile.currentIndexChanged.connect(self.update_prepare)
+        controls.addWidget(self.prepare_button)
         self.start = QPushButton(t("翻訳", "Translate"))
         self.start.clicked.connect(self.preview)
         self.source.textChanged.connect(self.update_start)
@@ -196,7 +204,7 @@ class TranslationDialog(QDialog):
 
     def include(self, enabled):
         if self.job and self.job.state in ("running", "waiting"):
-            self.job.cancel()
+            self.cancel_job()
         self.source_drafts[self.source_mode] = self.source.toPlainText()
         self.source_mode = enabled
         self.selected = self.choices[int(enabled)]
@@ -234,17 +242,48 @@ class TranslationDialog(QDialog):
 
     def preview(self):
         if self.job and self.job.state in ("waiting", "running"):
-            self.job.cancel()
+            self.cancel_job()
             return
         source = self.source.toPlainText().strip()
         if not source:
             return
         if self.job:
             self.job.changed.disconnect(self.update_job)
-        profile = self.preferences.data["profiles"][self.profile.currentData()]
-        self.job = self.translations.create(profile, source, self.preferences.data)
-        self.job.changed.connect(self.update_job)
-        self.translations.enqueue(self.job)
+        settings = self.preferences.data
+        profile = settings["profiles"][self.profile.currentData()]
+        job = self.job = self.translations.create(profile, source, settings)
+        job.changed.connect(self.update_job)
+        if not is_chrome(profile):
+            self.translations.enqueue(job)
+            return
+        self.preflight = lambda: None
+        self.update_job()
+
+        def checked(error, needs_setup):
+            self.preflight = None
+            if error:
+                job.set_state("failed", error=error, needs_setup=needs_setup)
+            else:
+                self.translations.enqueue(job)
+
+        cancel = self.translations.check(profile, source, settings, checked)
+        if self.preflight is not None:
+            self.preflight = cancel
+
+    def cancel_job(self):
+        cancel, self.preflight = self.preflight, None
+        if cancel:
+            cancel()
+        self.job.cancel()
+
+    def update_prepare(self, *_):
+        self.prepare_button.setVisible(bool(self.job and self.job.needs_setup
+                                            and self.profile.currentData() == CHROME_PROFILE_ID))
+
+    def prepare_chrome(self):
+        if self.job and self.job.needs_setup:
+            request = self.job.request
+            self.pane.prepare_chrome((request.lang_from, request.lang_to), self, start=True)
 
     def update_job(self):
         t = self.pane.t
@@ -256,9 +295,13 @@ class TranslationDialog(QDialog):
         running = self.job.state in ("running", "waiting")
         self.output.setReadOnly(bool(running))
         self.start.setText(t("取り消す", "Cancel") if running else t("翻訳", "Translate"))
+        self.save.setEnabled(self.preflight is None)
+        self.update_prepare()
         self.update_start()
 
     def accept_annotation(self):
+        if self.preflight is not None:
+            return
         job = self.job
         running = job and job.state in ("running", "waiting")
         if running:
@@ -291,7 +334,7 @@ class TranslationDialog(QDialog):
         if self.job:
             self.job.changed.disconnect(self.update_job)
             if self.job.state in ("running", "waiting"):
-                self.job.cancel()
+                self.cancel_job()
         size = [self.preferred_size.width(), self.preferred_size.height()]
         if size != self.preferences.data["dialogSize"]:
             try:

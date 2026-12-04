@@ -56,6 +56,7 @@ class Documents(QObject):
         return self._layout
 
     def shutdown(self):
+        self.translations.shutdown()
         if self._layout is not None:
             self._layout.shutdown()
         self.session.shutdown()
