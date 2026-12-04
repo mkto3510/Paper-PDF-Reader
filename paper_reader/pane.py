@@ -14,13 +14,13 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .annotation_card import COLORS, add_color_actions, color_menu
+from .chrome_setup_dialog import ChromeSetupDialog
 from .font_ui import AreaMenu
 from .icons import icon, swatch
 from .navigation import NavigationHistory, PageLinks, check_hit
 from .notes import Notes
 from .selection import bounds, select
 from .sidebar import WrappingOutline
-from .translation import chat_request
 from .translation_dialog import TranslationDialog
 from .view import PaperView
 
@@ -738,15 +738,10 @@ class DocumentPane(QWidget):
                 self.message.emit(self.t("翻訳する文章が残っていません。「翻訳…」で選択範囲と除外した箇所を確認してください。",
                                          "The filtered selection is empty. Review it with Translate…."))
                 return
-            try:
-                chat_request(profile, selection.source, settings["langFrom"], settings["langTo"])
-            except (TypeError, ValueError):
-                self.message.emit(self.t("設定で翻訳サービスの接続先を確認してください。",
-                                         "Check the translation service URL in Settings."))
-                return
-            if not profile["model"].strip():
-                self.message.emit(self.t("設定で翻訳モデルを選んでください。",
-                                         "Choose a translation model in Settings."))
+            self.check_translation(profile, selection.source, settings, lambda: add(selection))
+
+        def add(selection):
+            if self.view.selection_revision != revision:
                 return
             manager = doc.store.translations
             job = manager.create(profile, selection.source, settings)
@@ -765,6 +760,33 @@ class DocumentPane(QWidget):
             doc.add_highlight(selection.quads, selected_color, on_success=created)
 
         self.with_selection(translate, report_layout=True)
+
+    def check_translation(self, profile, source, settings, ready):
+        if getattr(self, "translation_check", None) is not None:
+            return
+        token = self.translation_check = object()
+        document = self.document
+        generation = document.generation
+
+        def checked(error, needs_setup):
+            if not isValid(self) or self.translation_check is not token:
+                return
+            self.translation_check = None
+            if document.disposed or document.generation != generation or self.document is not document:
+                return
+            if needs_setup:
+                self.prepare_chrome((settings["langFrom"], settings["langTo"]))
+            elif error:
+                self.message.emit(self.preferences.localize(error))
+            else:
+                ready()
+
+        document.store.translations.check(profile, source, settings, checked)
+
+    def prepare_chrome(self, pair, parent=None, *, start=False):
+        dialog = ChromeSetupDialog(parent or self, self.preferences, self.document.store.translations, pair, start=start)
+        dialog.open()
+        return dialog
 
     def show_sidebar(self, name, shown):
         child = getattr(self, name)
@@ -851,20 +873,14 @@ class DocumentPane(QWidget):
         settings = self.preferences.data
         profile = deepcopy(settings["profiles"][settings["activeProfile"]])
         languages = {key: settings[key] for key in ("langFrom", "langTo")}
-        try:
-            chat_request(profile, "", languages["langFrom"], languages["langTo"])
-        except (TypeError, ValueError):
-            self.message.emit(self.t("設定で翻訳サービスの接続先を確認してください。",
-                                     "Check the translation service URL in Settings."))
-            return
-        if not profile["model"].strip():
-            self.message.emit(self.t("設定で翻訳モデルを選んでください。",
-                                     "Choose a translation model in Settings."))
-            return
         empty = self.t("選択した注釈の一部に、翻訳できるテキストがありません。",
                        "No translatable text was found in some selected annotations.")
-        for targets in groups:
-            self.document.translate_highlights(targets, profile, languages, empty)
+
+        def translate():
+            for targets in self.annotation_groups(keys):
+                self.document.translate_highlights(targets, profile, languages, empty)
+
+        self.check_translation(profile, "", languages, translate)
 
     def add_note_actions(self, menu, key):
         t = self.t

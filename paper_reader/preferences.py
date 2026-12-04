@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal
 
 from . import fonts
 from .analysis_rules import DEFAULT_RULES
+from .chrome_translation import CHROME_PROFILE_ID, CHROME_PROFILE_NAME
 from .messages import localize
 from .paths import write_json
 from .translation import DEFAULT_PROFILE
@@ -66,7 +67,7 @@ def load_preferences(path):
     profiles = {}
     if isinstance(raw.get("profiles"), dict):
         for key, profile in raw["profiles"].items():
-            if isinstance(profile, dict):
+            if key != CHROME_PROFILE_ID and isinstance(profile, dict):
                 profiles[key] = deepcopy(DEFAULT_PROFILE)
                 for name, default in DEFAULT_PROFILE.items():
                     value = profile.get(name)
@@ -78,6 +79,8 @@ def load_preferences(path):
             if isinstance(raw.get(key), str):
                 profile[key] = raw[key]
         profiles["default"] = profile
+    profiles[CHROME_PROFILE_ID] = {"name": CHROME_PROFILE_NAME[0], "provider": "chrome",
+                                  "preserveLineBreaks": raw.get("chromePreserveLineBreaks") is True}
     active = raw.get("activeProfile")
     settings["profiles"] = profiles
     settings["activeProfile"] = active if isinstance(active, str) and active in profiles else next(iter(profiles))
@@ -95,10 +98,16 @@ class Preferences(QObject):
         self.data = load_preferences(self.path)
 
     def save(self, data):
+        profiles = data["profiles"]
+        if CHROME_PROFILE_ID not in profiles:
+            profiles = profiles | {CHROME_PROFILE_ID: self.data["profiles"][CHROME_PROFILE_ID]}
+            data = data | {"profiles": profiles}
         # A font size equal to its default is not written, so a later release can change the default
         # for everyone who never chose a value; the in-memory copy keeps all eight keys.
         written = {key: value for key, value in data.items()
                    if not (key in FONT_DEFAULTS and value == FONT_DEFAULTS[key])}
+        written["profiles"] = {key: profile for key, profile in profiles.items() if key != CHROME_PROFILE_ID}
+        written["chromePreserveLineBreaks"] = profiles[CHROME_PROFILE_ID]["preserveLineBreaks"]
         write_json(self.path, written)
         old = self.data
         self.data = data
