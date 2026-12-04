@@ -1,7 +1,7 @@
 """Qt side of the per-area font sizes: the base font, the area fonts and the menu classes."""
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFont, QPalette
+from PySide6.QtGui import QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import (
     QApplication, QMenu, QMenuBar, QProxyStyle, QStyle, QStyleOptionMenuItem,
 )
@@ -30,15 +30,21 @@ def reset_base_font():
 
 
 class AreaFonts:
-    """The fonts of the eight areas, computed from the base font and the saved percentages."""
+    """Resolve the shared family, per-area overrides and sizes against the system font."""
 
     def __init__(self, base, preferences):
         self.base = QFont(base)
         self.preferences = preferences
 
     def base_font(self):
+        return self._with_families(self.preferences.data[fonts.COMMON_FAMILY])
+
+    def _with_families(self, *families):
         font = QFont(self.base)
-        font.setPointSizeF(self.base.pointSizeF())  # always an explicit size, so later app-font changes are not inherited
+        available = [name for name in families if name and QFontDatabase.hasFamily(name)]
+        # Set both attributes explicitly so widgets do not inherit the dialog font.
+        font.setFamilies(list(dict.fromkeys(available + self.base.families())))
+        font.setPointSizeF(self.base.pointSizeF())
         return font
 
     def percent(self, area):
@@ -49,8 +55,12 @@ class AreaFonts:
         return fonts.effective_pt(self.base.pointSizeF(), self.percent(area) if percent is None else percent,
                                   spec.floored)
 
-    def font(self, area, percent=None):
-        font = QFont(self.base)
+    def font(self, area, percent=None, *, family=None, common_family=None):
+        if family is None:
+            family = self.preferences.data[fonts.FAMILY_BY_AREA[area]]
+        if common_family is None:
+            common_family = self.preferences.data[fonts.COMMON_FAMILY]
+        font = self._with_families(family, common_family)
         font.setPointSizeF(self.pt(area, percent))
         return font
 
@@ -102,9 +112,10 @@ class AreaMenuBar(QMenuBar):
     def apply_font(self):
         font = self.fonts.font("menu")
         self.setFont(font)
-        # Only the windows11 style needs the replacement, and only when the size differs from the default
-        # look; at the default size the menu bar is drawn exactly as before.
-        wanted = QApplication.style().objectName() == "windows11" and font.pointSizeF() != self.fonts.base.pointSizeF()
+        # The Windows 11 style draws its own text font, so use the proxy for any visible font change.
+        base = self.fonts.base
+        custom = font.pointSizeF() != base.pointSizeF() or font.family() != base.family()
+        wanted = QApplication.style().objectName() == "windows11" and custom
         if wanted and self.proxy_style is None:
             self.proxy_style = MenuBarFontStyle("windows11")
             self.setStyle(self.proxy_style)
@@ -131,8 +142,8 @@ def fit_dialog_font(dialog, fonts_, parent):
     limit = QSize(available.width() - (frame.width() - inner.width()),
                   available.height() - (frame.height() - inner.height()))
     pt = fonts_.pt("dialog")
+    font = fonts_.font("dialog")
     while True:
-        font = fonts_.base_font()
         font.setPointSizeF(pt)
         dialog.setFont(font)
         dialog.layout().activate()

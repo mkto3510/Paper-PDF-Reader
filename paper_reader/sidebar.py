@@ -1,7 +1,7 @@
 """Small layouts shared by the outline and annotation sidebar."""
 
 from PySide6.QtCore import QEvent, QPointF, QSize, QTimer
-from PySide6.QtGui import QAbstractTextDocumentLayout, QPainter, QPalette, QTextDocument, QTextOption
+from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QPainter, QPalette, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QGridLayout, QLabel, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTreeWidget, QWidget,
@@ -32,8 +32,9 @@ def draw_document(doc, painter, point, palette, selected=False):
 
 
 class WrappedLabel(QLabel):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, muted=False):
         super().__init__(parent)
+        self.muted = muted
         self.documents = {}
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         policy = self.sizePolicy()
@@ -66,9 +67,17 @@ class WrappedLabel(QLabel):
     def minimumSizeHint(self):
         return QSize(1, self.fontMetrics().height())
 
+    def text_palette(self):
+        palette = self.palette()
+        if self.muted:
+            background = palette.color(self.backgroundRole())
+            gray = QColor("#555555") if background.lightness() >= 128 else QColor("#bbbbbb")
+            palette.setColor(QPalette.ColorRole.Text, gray)
+        return palette
+
     def paintEvent(self, event):
         painter = QPainter(self)
-        draw_document(self.document_at_width(self.width()), painter, QPointF(), self.palette())
+        draw_document(self.document_at_width(self.width()), painter, QPointF(), self.text_palette())
         painter.end()
 
 

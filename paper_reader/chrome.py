@@ -51,7 +51,6 @@ class TabList(QFrame):
         layout.addWidget(self.items)
 
     def open_list(self):
-        self.setFont(self.window.fonts.font("tab"))
         self.query.clear()
         self.refresh()
         self.resize(420, 360)

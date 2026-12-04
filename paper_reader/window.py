@@ -39,7 +39,6 @@ class Reader(QMainWindow):
         super().__init__()
         self.controller = controller
         self.fonts = controller.fonts
-        self.setFont(self.fonts.base_font())  # the ground: parts without an area of their own keep this size
         self.preferences = controller.preferences
         self.setMinimumWidth(MINIMUM_WIDTH)
         self.resize(1180, 820)
@@ -62,6 +61,8 @@ class Reader(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.chrome = Header(self)
         self.setMenuWidget(self.chrome)
+        self.palette_refresh = QTimer(self, singleShot=True, interval=0)
+        self.palette_refresh.timeout.connect(self.refresh_palette)
         self.tabs.currentChanged.connect(self.active_tab_changed)
         self.tab_list_button = QToolButton()
         self.tabs.setCornerWidget(self.tab_list_button, Qt.Corner.TopRightCorner)
@@ -75,7 +76,7 @@ class Reader(QMainWindow):
         self.apply_fonts()
 
     def apply_fonts(self):
-        """Apply the saved sizes to this window. Each stage runs on its own, so one failure stops no other."""
+        """Apply saved fonts and reflow the window."""
         for stage in (self.apply_roots, self.apply_menus, self.apply_icon_sizes, self.apply_translation_fonts,
                       self.chrome.timer.start):
             try:
@@ -108,7 +109,8 @@ class Reader(QMainWindow):
                 traceback.print_exc()
 
     def apply_roots(self):
-        for widget in (self.tabs.tabBar(), self.tab_list_button):
+        self.setFont(self.fonts.base_font())
+        for widget in (self.tabs.tabBar(), self.tab_list_button, self.tab_list):
             widget.setFont(self.fonts.font("tab"))
         try:
             self.chrome.apply_fonts()
@@ -122,9 +124,13 @@ class Reader(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "chrome"):
-            self.language = None
-            self.refresh_settings()
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "palette_refresh"):
+            # The child widgets need their new palettes before we draw their icons.
+            self.palette_refresh.start()
+
+    def refresh_palette(self):
+        self.language = None
+        self.refresh_settings()
 
     def active_tab_changed(self, _):
         previous, target = self.last_pane, self.pane
