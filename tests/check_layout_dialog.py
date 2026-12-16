@@ -58,6 +58,58 @@ def check_stream():
     classified = classify(caption_rows, 600, 800, set(), ([], [], [], [], False), DEFAULT_RULES)
     assert [row.kind for row in classified] == ["caption"] * 3
 
+    # The end of a hyphenated word in a PDF block of its own still belongs to the caption.
+    split_rows = []
+    for y, name, block in ((382, "Fig. 6. Coseismic displacements due to the 2011 To-", 2),
+                           (392, "hoku-oki earthquake at terrestrial GPS stations. Each", 2),
+                           (402, "displacement is the difference between daily average co-", 2),
+                           (412, "ordinates on 10 and 12 March, 2011. (b) vertical dis-", 2),
+                           (422, "placements.", 3)):
+        char = glyph(name, 74, y, 74 + (39 if block == 3 else 184), y + 10.7)
+        split_rows.append(Line((char,), char.box, 7.1, True, block))
+    classified = classify(split_rows, 520, 740, set(), ([], [], [], [], False), DEFAULT_RULES)
+    assert [row.kind for row in classified] == ["caption"] * 5, [row.kind for row in classified]
+    copied = select({0: tuple(classified)}, (0, 4, 0), (0, 0, 0), origin="caption").source
+    assert copied.endswith("vertical displacements."), copied
+
+    # A caption with a hanging indent may have its later lines in a PDF block of their own. A paragraph that starts
+    # after the usual gap below a caption is not part of it, even with an indent.
+    def row(name, x, y, block, right=527):
+        char = glyph(name, x, y, right, y + 13)
+        return Line((char,), char.box, 9, True, block)
+    hanging = (row("Fig. 3. Seismic cross sections along the Kumano (a) [Moore et al. (2009),", 72, 661, 7),
+               row("Shiraishi et al. (2019)], Muroto (b) and", 81, 672, 8),
+               row("Ashizuri transects (c).", 81, 684, 8, 474),
+               row("The following paragraph starts with an indent of its own and goes on.", 81, 712, 9))
+    classified = classify(hanging, 600, 800, set(), ([], [], [], [], False), DEFAULT_RULES)
+    assert [row.kind for row in classified] == ["caption"] * 3 + [""], [row.kind for row in classified]
+    # One PDF block a line: a line that wraps to the caption's right edge goes on in the next block.
+    blocks = (row("Figure 6. Comparison of the shape model and the occultation chords on two dates", 72, 289, 14, 516),
+              row("(left, aspect -5 degrees) and on the second date (right), with the fit marked", 72, 306, 15, 522),
+              row("as dashed lines. North is up in both figures.", 72, 323, 16, 383))
+    classified = classify(blocks, 600, 800, set(), ([], [], [], [], False), DEFAULT_RULES)
+    assert [row.kind for row in classified] == ["caption"] * 3, [row.kind for row in classified]
+    # The first column head of a table under its one-line title is not part of the title.
+    table = (row("Table 4. Adaptive Optics Images", 72, 68, 1, 264), row("Date & Time", 97, 84, 2, 169))
+    classified = classify(table, 600, 800, set(), ([], [], [], [], False), DEFAULT_RULES)
+    assert [row.kind for row in classified] == ["caption", ""], [row.kind for row in classified]
+
+    # A selection that starts on an excluded part other than a caption keeps every line of it, not only its ends.
+    notes = tuple(line(f"Note {index}", 20, 100 + index * 12, 80, "footnote") for index in range(4))
+    for first, last in (((0, 0, 0), (0, 3, 0)), ((0, 3, 0), (0, 0, 0))):
+        assert select({0: notes}, first, last, origin="footnote").source == "Note 0\nNote 1\nNote 2\nNote 3"
+    stray = (*(line(f"Caption {index}", 20, 100 + index * 12, 80, "caption") for index in range(3)),
+             line("tail.", 20, 136, 30, "small"))
+    assert select({0: stray}, (0, 3, 0), (0, 0, 0), origin="small").source == "Caption 0\nCaption 1\nCaption 2\ntail."
+    # It leaves out the running heads and line numbers it crosses, but not the body.
+    mixed = (*notes, line("Body", 20, 150, 80), line("Running head", 20, 160, 80, "furniture"),
+             line("Body end", 20, 172, 80))
+    chosen = select({0: mixed}, (0, 0, 0), (0, 6, 0), origin="footnote")
+    assert chosen.source == "Note 0\nNote 1\nNote 2\nNote 3\nBody\nBody end", chosen.source
+    # A selection that starts on a running head keeps the body, as before.
+    chosen = select({0: mixed[4:]}, (0, 1, 0), (0, 2, 0), origin="furniture")
+    assert chosen.source == "Body end", chosen.source
+
 
 def make_pdf(path):
     with mu.open() as pdf:
