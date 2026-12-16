@@ -434,7 +434,12 @@ def joined_text(rows, hyphenated=frozenset()) -> str:
     previous = None
     for page, index, line, text in rows:
         if previous is not None:
-            joint = previous[2].joint if (previous[0], previous[1] + 1) == (page, index) else "\n"
+            following = (previous[0], previous[1] + 1) == (page, index)
+            joint = previous[2].joint if following else "\n"
+            if (following and joint == "\n" and previous[2].kind == line.kind == "caption"
+                    and out and out[-1] in HYPHENS and text.lstrip()[:1].islower()):
+                # A caption whose hyphenated word ends in a PDF block of its own (see captions._continues_caption).
+                joint = "-"
             _join(out, joint, text.lstrip(), hyphenated)
         _append(out, text)
         previous = page, index, line
@@ -462,8 +467,12 @@ def select(pages: dict[int, tuple[Line, ...]], first: tuple[int, int, int],
     """The text and the highlight of the glyphs from `first` to `last` (page, line, glyph), both included.
 
     The text is joined as SumatraPDF copies it (see joined_text). Lines whose kind the rules exclude are left out;
-    a selection that starts on a caption keeps the caption only."""
+    a selection that starts on a caption keeps the caption only, and one that starts on another excluded part, such
+    as a footnote, leaves out only running heads and line numbers. A kind that the rules turn off counts as body
+    text, also where the selection starts."""
     start, end = sorted((first, last))
+    if origin not in ("legacy", "") and rules is not None and not rules.get(origin, True):
+        origin = ""
     rows = []
     skipped: set[str] = set()
     exclusions: list[Exclusion] = []
@@ -492,12 +501,17 @@ def select(pages: dict[int, tuple[Line, ...]], first: tuple[int, int, int],
                 continue
             if not include_skipped:
                 enabled = bool(kind and (rules is None or rules.get(kind, True)))
-                if origin == "caption":
+                if origin in ("legacy", "furniture", "line_number"):
+                    omit = enabled and (not edge or kind in ("furniture", "line_number"))
+                elif origin == "caption":
                     omit = kind != "caption" and (not kind or enabled)
                 elif not origin:
                     omit = enabled
                 else:
-                    omit = enabled and (not edge or kind in ("furniture", "line_number"))
+                    # Started on another part than the body, such as a footnote or a small line that the rules did
+                    # not join to the caption above it: copy every line but the running heads and line numbers.
+                    # Keeping only the ends of the excluded parts would drop the middle of a footnote or caption.
+                    omit = enabled and kind in ("furniture", "line_number")
                 if omit:
                     value = "".join(glyph.text for glyph in selected).strip()
                     if value:

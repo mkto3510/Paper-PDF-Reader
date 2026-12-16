@@ -6,6 +6,7 @@ import re
 from unicodedata import normalize
 
 from .selection import Box, bounds
+from .sumatra import HYPHENS
 
 
 NUMBER = (r"(?:(?:[sS]|[a-zA-Z]\.)?\d{1,5}(?:[.-]\d{1,5})*"
@@ -274,6 +275,30 @@ def _label_only(line):
     return bool(heading) and not text[heading.end():].strip(" .:：|")
 
 
+def _continues_caption(active, below):
+    """Tell whether `below` goes on with the caption whose lines so far are `active`.
+
+    Some PDFs put the rest of a caption in PDF text blocks of their own, even one block a line. The next line still
+    continues the caption, with the font and spacing that _continues asks of lines of one block, when it holds the end
+    of a hyphenated word ("dis-" / "placements."), or when the line above runs to the caption's right edge (it wraps)
+    and the next line is a full line that starts under it or, after the first line, under a hanging indent. A short
+    line such as the first column head of a table under its title does not continue the title."""
+    above = active[-1]
+    if _continues(above, below):
+        return True
+    size = above.size
+    if above.paragraph == below.paragraph or above.box[2] - above.box[0] < size * 12:
+        return False
+    joined = replace(above, paragraph=below.paragraph)
+    indent = below.box[0] - above.box[0]
+    if above.text.rstrip()[-1:] in HYPHENS and below.text.lstrip()[:1].islower():
+        return abs(indent) < size * .75 and _continues(joined, below)
+    right = max(line.box[2] for line in (*active, below))
+    wraps = above.box[2] >= right - size * 1.5
+    under = abs(indent) < size * .75 or (above is active[0] and size * .5 <= indent < size * 3.5)
+    return wraps and under and below.box[2] - below.box[0] >= size * 12 and _continues(joined, below)
+
+
 def classify_captions(lines, regions, evidence, width, height):
     """Return confirmed caption groups, their lines, and protected body rows."""
     figures, rules, _, tables, _ = evidence
@@ -303,8 +328,8 @@ def classify_captions(lines, regions, evidence, width, height):
                               and 0 <= line.box[0] - active[0].box[2] < line.size * 1.8)
             from_label = (len(active) == 2 and _label_only(active[0]) and _continues(
                 replace(active[1], box=(active[0].box[0], *active[1].box[1:])), line))
-            if active and not heading and (_continues(active[-1], line) or adjacent_label or from_label
-                                           or id(line) in split_tail):
+            if active and not heading and (_continues_caption(active, line) or adjacent_label
+                                           or from_label or id(line) in split_tail):
                 active.append(line)
                 caption_ids.add(id(line))
                 continue
