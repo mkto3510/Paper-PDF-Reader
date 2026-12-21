@@ -72,7 +72,8 @@
 |  | `analysis_rules` | 行の種類を決める規則 |
 |  | `doclayout` | PP-DocLayout-S の推論と座標の変換 |
 |  | `citations` / `captions` | 引用と参考文献、図表の見出しの検出 |
-|  | `search` | 文書内検索 |
+|  | `markdown_export` | Markdown への書き出し（PyMuPDF4LLM を `use_layout(False)` で使い、ONNX のモデルは読み込まない） |
+|  | `search` | 文書内検索（あいまい検索は MuPDF の `search_for_fuzzy`。表のコピーは `pdf` の `table_at` が MuPDF の `find_tables` で行う） |
 | 翻訳 | `translation` | 共通の翻訳キューと OpenAI 互換サービス |
 |  | `chrome_translation` / `chrome_setup_dialog` | Chrome との通信と初回準備の案内 |
 
@@ -87,6 +88,7 @@ MuPDF の処理には時間がかかることがあります。画面が止ま�
 | 主プロセス | 描画、注釈の編集、保存 | 開いている文書 |
 | 簡易プロセス | `quick_text`（レイアウト解析を待たずに選択を始めるための本文） | 同じファイル |
 | 解析プロセス | `text`、`selection_page`、`search`、`highlight_text` | 開いた時点のファイルの写し |
+| 主プロセス（解析用の写しを使う） | `table_at`、`markdown_pages`、`write_markdown` | 同上（編集の履歴を持たない写し） |
 
 - 要求は優先度付きの待ち行列に入ります。表示中のページの描画など、急ぐものを先に処理します。
 - 各要求には「まだ必要か」を確かめる関数を付けます。ページを離れた後の描画など、不要になった要求は捨てます。
@@ -205,6 +207,7 @@ MuPDF 1.28 で試験的（experimental）とされる機能は使いません。
 
 - 注釈は標準的な PDF のハイライト注釈です。
 - 編集は MuPDF の履歴機能（journal）を通すため、元に戻す・やり直すが使えます。
+- 履歴機能を有効にする前に、タグ付き PDF の構造ツリー（見出しや段落などの論理構造）の欠けを MuPDF に補わせます（`pdf._repair_structure_tree`）。MuPDF は描画の途中でこの欠けを補うことがあり、履歴機能が有効なときにそれが起きると MuPDF 1.28.2 は異常終了するためです。
 - 保存は次の順に行います。
   1. 元のファイルを `data\backups` に写します（`backupCount`、既定で 5 個）。
   2. 書き足しで保存できる PDF は、変更分だけを書き足します。

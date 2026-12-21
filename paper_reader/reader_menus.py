@@ -65,6 +65,7 @@ class ReaderMenus:
         file.addSeparator()
         self._add_action(file, "save_as", ("名前を付けて保存…", "Save as…"), window.save_as, "Ctrl+Shift+S")
         self._add_action(file, "save", ("注釈を保存", "Save annotations"), window.save, "Ctrl+S")
+        self._add_action(file, "export_markdown", ("Markdown に書き出す…", "Export to Markdown…"), window.export_markdown)
         self._add_action(file, "properties", ("文書のプロパティ", "Document properties"), window.properties, "Ctrl+D")
         self._add_action(file, "exit", ("終了", "Exit"), window.close, required=False)
 

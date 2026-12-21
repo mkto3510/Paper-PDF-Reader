@@ -5,7 +5,7 @@
 **要点**
 
 - Windows x64 の Python 3.12 で、プロジェクトの中に `.venv` を作って使います。
-- 試験は `tests/check_*.py` の 14 本です。GitHub Actions でも同じものを実行します。
+- 試験は `tests/check_*.py` の 16 本です。GitHub Actions でも同じものを実行します。
 - 配布物は `build.ps1` 1 つで作ります。ポータブル版とインストーラー版が `release` にできます。
 
 ## 目次
@@ -33,7 +33,7 @@ Python のパッケージは、用途に応じて 3 つのファイルに分け�
 |---|---|---|
 | `requirements-build.txt` | PyInstaller 6.22.3 | 配布物を作る |
 | `requirements-layout.txt` | PaddlePaddle 3.3.1、NumPy 2.3.5、OpenCV 4.10 | レイアウト解析モデルを動かす |
-| `requirements.txt` | PySide6-Essentials 6.12.0、PyMuPDF 1.28.2 | 画面と PDF の処理 |
+| `requirements.txt` | PySide6-Essentials 6.12.0、PyMuPDF 2.3 | 画面と PDF の処理 |
 
 ## 2. ソースコードから動かす
 
@@ -82,11 +82,13 @@ $env:PYTHONUTF8 = '1'; $env:PYTHONPATH = '.'; $env:QT_QPA_PLATFORM = 'offscreen'
 | `check_citations_viewport.py` | 引用への移動と、表示位置がずれないこと |
 | `check_gui_fonts.py` | 部位ごとの文字サイズ |
 | `check_layout_dialog.py` | 段の読み順、ハイライトの形、編集の流れ |
+| `check_markdown_export.py` | Markdown への書き出し |
 | `check_model_layout.py` | モデルを使う除外と、PDF の読み順の補正 |
 | `check_pdf_history.py` | 元に戻す・やり直すと、ファイルを壊さない保存 |
 | `check_quick_text.py` | レイアウト解析の前に選択と描画を始められること |
 | `check_range_selection.py` | ハイライトの端の印と、ページをまたぐ選択 |
 | `check_reference_navigation.py` | 図表への移動、見出しの判定、色の操作 |
+| `check_table_fuzzy.py` | 表のコピーと、あいまい検索 |
 | `check_review_regressions.py` | 下書き、手で書いた注釈、不正な翻訳の応答 |
 
 **GitHub Actions**（`.github/workflows/windows-checks.yml`）
