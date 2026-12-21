@@ -41,6 +41,7 @@ try {
         '--name', 'PaperPdfViewer', '--specpath', 'build',
         '--icon', (Join-Path $PSScriptRoot 'paper_reader\icons\app.ico'),
         '--collect-binaries', 'pymupdf',
+        '--exclude-module', 'onnxruntime', '--exclude-module', 'pymupdf.layout',
         '--collect-binaries', 'paddle', '--copy-metadata', 'paddlepaddle',
         '--add-data', ('{0}:paper_reader/icons' -f (Join-Path $PSScriptRoot 'paper_reader\icons')),
         '--add-data', ('{0}:paper_reader/chrome_translation_page' -f (Join-Path $PSScriptRoot 'paper_reader\chrome_translation_page')),
@@ -59,6 +60,15 @@ foreach ($dependency in @('python312.dll', 'PySide6\plugins\platforms\qwindows.d
     if (-not (Test-Path -LiteralPath (Join-Path $runtime $dependency))) {
         throw "Runtime file missing from the bundle: $dependency"
     }
+}
+# The app does not use PyMuPDF Layout; drop its ONNX models and the MuPDF headers.
+foreach ($unused in @('pymupdf\layout', 'pymupdf\mupdf-devel')) {
+    Remove-Item -LiteralPath (Join-Path $runtime $unused) -Recurse -Force
+}
+# PyMuPDF4LLM (inside the pymupdf wheel) is imported by PdfEngine, so PyInstaller bundles it; the packaged
+# self-test (smoke-portable.ps1) exports Markdown to prove that. The ONNX runtime must not come along.
+foreach ($absent in @('onnxruntime', 'pymupdf\layout')) {
+    if (Test-Path -LiteralPath (Join-Path $runtime $absent)) { throw "Unexpected in the bundle: $absent" }
 }
 Invoke-BuildStep $python @('tools\collect_licenses.py', $appDirectory)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $appDirectory

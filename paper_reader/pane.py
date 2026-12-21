@@ -171,13 +171,15 @@ class DocumentPane(QWidget):
         self.search_options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = AreaMenu(self.fonts, self.search_options)
         self.search_options.setMenu(menu)
-        self.options = [QAction(menu, checkable=True) for _ in range(4)]
+        self.options = [QAction(menu, checkable=True) for _ in range(5)]
         for option in self.options:
             menu.addAction(option)
         row.addWidget(self.search_options)
-        for option in self.options[:3]:
+        for option in self.options[:4]:
             option.toggled.connect(self.new_query)
-        self.options[3].toggled.connect(self.show_matches)
+        # The three exact-match switches mean nothing to a fuzzy search. They keep their state while disabled.
+        self.options[3].toggled.connect(lambda fuzzy: [option.setEnabled(not fuzzy) for option in self.options[:3]])
+        self.options[4].toggled.connect(self.show_matches)
         escape = QShortcut(QKeySequence("Escape"), panel)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self.close_search)
@@ -200,6 +202,7 @@ class DocumentPane(QWidget):
         for flag, labels in zip(self.options, (("大文字と小文字を区別", "Match case"),
                                                 ("単語全体", "Whole words"),
                                                 ("アクセント記号を区別", "Match diacritics"),
+                                                ("あいまい検索（1 文字の誤りを許す）", "Fuzzy search (1 typo)"),
                                                 ("全件を強調", "Highlight all"))):
             flag.setText(self.t(*labels))
         for button, symbol, labels in (
@@ -380,7 +383,7 @@ class DocumentPane(QWidget):
         generation = self.search_generation
         anchor = self.view.current_page()
         order = iter([*range(anchor, len(self.view.pages)), *range(anchor)])
-        options = tuple(control.isChecked() for control in self.options[:3])
+        options = tuple(control.isChecked() for control in self.options[:4])
         self.match_count.setText(self.t("検索中…", "Searching…"))
 
         def advance():
@@ -660,6 +663,8 @@ class DocumentPane(QWidget):
                 menu.addAction(icon(self, "find"), t("文書内で検索", "Find in document"), self.find_selection)
                 menu.addAction(t("Google で検索", "Search Google"), self.google_selection)
                 menu.addSeparator()
+            if position and self.document.info:
+                menu.addAction(t("この表をコピー", "Copy this table"), lambda: self.copy_table(position))
             if link and link.get("uri"):
                 menu.addAction(t("リンク先をコピー", "Copy link address"),
                                lambda: QApplication.clipboard().setText(link["uri"]))
@@ -678,6 +683,15 @@ class DocumentPane(QWidget):
             self.page_links.read_at(position, show, needed=current)
         else:
             show(None)
+
+    def copy_table(self, position):
+        def ready(text, error):
+            if text:
+                QApplication.clipboard().setText(text)
+                self.message.emit(self.t("表をコピーしました。", "Copied the table."))
+            else:
+                self.message.emit(error or self.t("ここに表が見つかりません。", "No table found here."))
+        self.document.request("table_at", position, ready, priority=1)
 
     def with_selection(self, callback, *, report_layout=False):
         def apply(choices):

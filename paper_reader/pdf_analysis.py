@@ -22,6 +22,7 @@ from .sumatra import TEXT_FLAGS, joint, line_characters
 
 # Pages on each side of a figure mention that figure_nearby reads before the full scan is needed.
 FIGURE_WINDOW = 6
+FUZZY_MINIMUM = 5   # shorter words are searched exactly: one wrong letter would match almost anything
 # Pages whose index lines, columns and caption decisions are kept for the scans.
 PAGE_LAYOUTS = 128
 
@@ -550,5 +551,11 @@ class PdfAnalysis:
             filtered = replace(filtered, layout_failed_pages=(index,))
         return filtered, select(page, first, last, include_skipped=True)
 
-    def search(self, index, query, match_case, whole, match_marks):
+    def search(self, index, query, match_case, whole, match_marks, fuzzy=False):
+        if fuzzy and len("".join(query.split())) >= FUZZY_MINIMUM:
+            page = self.read_page(index)
+            matrix = page.rotation_matrix
+            hits = page.search_for_fuzzy(query, max_edits=1)
+            return [[tuple(mu.Quad(quad).rect * matrix) for quad in hit["quads"]]
+                    for hit in hits if hit["quads"]]
         return find_page(self.text(index), query, match_case, whole, match_marks)

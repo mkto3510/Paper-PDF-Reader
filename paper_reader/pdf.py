@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import redirect_stdout
 from datetime import datetime
+import io
 from itertools import count
 from math import isnan
 import os
 from pathlib import Path
 import shutil
+import sys
 from tempfile import NamedTemporaryFile
 from time import sleep
 
@@ -23,12 +26,27 @@ def _signature(path: Path):
     return stat.st_size, stat.st_mtime_ns, stat.st_ino
 
 
+def _repair_structure_tree(doc):
+    """Repair a tagged PDF's structure tree before the undo journal starts.
+
+    While drawing a page, MuPDF repairs a broken structure tree once (for example, it adds the missing /P
+    parent of an element that only the ParentTree refers to). With the journal on, that write happens outside
+    any operation, and MuPDF 1.28.2 corrupts its heap on the resulting error, which kills this process.
+    Repairing first leaves nothing for MuPDF to change during drawing.
+    """
+    try:
+        mu.mupdf.pdf_check_structure_tree(mu._as_pdf_document(doc))
+    except Exception:
+        pass  # A tree MuPDF cannot repair is still drawn; only its tags are unusable.
+
+
 class PdfEngine:
     def __init__(self, working_directory=None):
         self.working_directory = working_directory
         self.path: Path | None = None
         self.doc = None
         self.analysis_doc = None
+        self.markdown_headers = None
         self.temp: Path | None = None
         self.password = ""
         self.signature = None
@@ -62,6 +80,7 @@ class PdfEngine:
             pages = [tuple(doc[index].rect)[2:] for index in range(doc.page_count)]
             outline = [(level, title, number, tuple(dest["to"]) if dest.get("to") else None)
                        for level, title, number, dest in doc.get_toc(simple=False)]
+            _repair_structure_tree(doc)
             doc.journal_enable()
             self.close()
             self.path, self.doc, self.password, self.signature = path, doc, password, stamp
@@ -82,6 +101,7 @@ class PdfEngine:
     def close(self):
         self.analysis.detach()
         self.display_lists.clear()
+        self.markdown_headers = None
         if self.analysis_doc is not None:
             self.analysis_doc.close()
             self.analysis_doc = None
@@ -219,19 +239,48 @@ class PdfEngine:
             self.backed_up = backed_up
         return result
 
-    def _analysis_page(self, index):
-        page = self.doc[index]
-        if not page.rotation:
-            return page
-        # PyMuPDF temporarily writes /Rotate during text extraction. Use the
-        # immutable snapshot for that work so it doesn't enter the edit history.
+    def _analysis_document(self):
+        """A copy of the opened file that is never edited, so it has no journal and may be written to freely."""
         if self.analysis_doc is None:
             doc = mu.open(self.temp)
             if doc.needs_pass and not doc.authenticate(self.password):
                 doc.close()
                 raise ValueError("PDF を開けませんでした。")
             self.analysis_doc = doc
-        return self.analysis_doc[index]
+        return self.analysis_doc
+
+    def _analysis_page(self, index):
+        page = self.doc[index]
+        if not page.rotation:
+            return page
+        # PyMuPDF temporarily writes /Rotate during text extraction. Use the
+        # immutable snapshot for that work so it doesn't enter the edit history.
+        return self._analysis_document()[index]
+
+    def markdown_pages(self, pages):
+        """Markdown of the given 0-based pages. PyMuPDF4LLM runs without its ONNX layout model (use_layout(False))."""
+        import pymupdf4llm
+
+        pymupdf4llm.use_layout(False)
+        doc = self._analysis_document()
+        if self.markdown_headers is None:
+            # Header levels come from all pages, so every chunk of one export agrees on them.
+            self.markdown_headers = pymupdf4llm.IdentifyHeaders(doc, body_limit=1)
+        # The legacy converter ignores header/footer and prints a notice about them.
+        with redirect_stdout(io.StringIO()):
+            return pymupdf4llm.to_markdown(doc, pages=[int(page) for page in pages], hdr_info=self.markdown_headers,
+                                           header=False, footer=False, write_images=False, embed_images=False)
+
+    def write_markdown(self, text, destination):
+        """Write text as UTF-8 next to the destination first, then replace it, so a failure leaves the old file."""
+        target = Path(destination)
+        with NamedTemporaryFile(suffix=".md", dir=target.parent, delete=False) as handle:
+            draft = Path(handle.name)
+        try:
+            draft.write_bytes(text.encode("utf-8"))
+            self._replace_saved_file(draft, target, False)
+        finally:
+            draft.unlink(missing_ok=True)
 
     def text(self, index, *, quads=True):
         return self.analysis.text(index, quads=quads)
@@ -242,8 +291,30 @@ class PdfEngine:
     def selection_page(self, index, first, last, origin=None):
         return self.analysis.selection_page(index, first, last, origin)
 
-    def search(self, index, query, match_case, whole, match_marks):
-        return self.analysis.search(index, query, match_case, whole, match_marks)
+    def search(self, index, query, match_case, whole, match_marks, fuzzy=False):
+        return self.analysis.search(index, query, match_case, whole, match_marks, fuzzy)
+
+    def table_at(self, index, x, y):
+        """The text of the smallest table under a displayed point, as tab-separated rows, or None.
+
+        Tables are read from the never-edited copy: the table search may write to the page, and the edited
+        document's journal must not see that."""
+        page = self._analysis_document()[index]
+        # find_tables reports boxes in the displayed (rotated) page space, so the point needs no conversion.
+        point = mu.Point(x, y)
+
+        def smallest(finder):
+            tables = [table for table in finder.tables if mu.Point(point) in mu.Rect(table.bbox)]
+            return min(tables, key=lambda table: mu.Rect(table.bbox).get_area(), default=None)
+
+        table = smallest(page.find_tables(use_layout=False))
+        if table is None:
+            page = self._analysis_document()[index]  # a fresh page: the first search leaves state on the old one
+            table = smallest(page.find_tables(union=True, refine=True))
+        if table is None:
+            return None
+        rows = [["" if cell is None else " ".join(str(cell).split()) for cell in row] for row in table.extract()]
+        return "\n".join("\t".join(row) for row in rows)
 
     def annotation_list(self, index: int | None = None):
         indices = range(self.doc.page_count) if index is None else (index,)
@@ -265,7 +336,7 @@ class PdfEngine:
                 quads = [tuple(tuple(mu.Point(*p) * matrix) for p in vertices[i:i + 4])
                          for i in range(0, len(vertices) - 3, 4)]
                 result.append({"page": page_index, "xref": annot.xref, "comment": annot.info["content"],
-                               "color": hex_color, "box": tuple(annot.rect * matrix), "quads": quads,
+                               "color": hex_color, "box": tuple(annot.bounds * matrix), "quads": quads,
                                "opacity": annot.opacity if annot.opacity >= 0 else 1.0})
         return result
 
@@ -478,6 +549,8 @@ class PdfEngine:
     def _write_draft(self, draft, incremental):
         # MuPDF may journal bookkeeping for xref streams during serialization.
         # Roll back that bookkeeping in the live document after writing the draft.
+        pdf = self._pdf()
+        incremental_sections = pdf.m_internal.num_incremental_sections
         self.doc.journal_start_op("Save PDF")
         try:
             if incremental:
@@ -487,9 +560,13 @@ class PdfEngine:
                 options = mu.mupdf.PdfWriteOptions()
                 options.do_encrypt = mu.PDF_ENCRYPT_KEEP
                 options.dont_regenerate_id = 1
-                mu.mupdf.pdf_save_document(self._pdf(), str(draft), options)
+                mu.mupdf.pdf_save_document(pdf, str(draft), options)
         finally:
-            mu.mupdf.pdf_abandon_operation(self._pdf())
+            # MuPDF 1.28.7 marks the live document's incremental xref sections as saved when it writes the draft.
+            # The draft is a separate file, so the live document still needs them: without them, undoing an edit
+            # made between two saves no longer restores it. Restore them before abandoning the operation.
+            pdf.m_internal.num_incremental_sections = incremental_sections
+            mu.mupdf.pdf_abandon_operation(pdf)
 
     def smoke(self, folder: str):
         root = Path(folder)
@@ -544,6 +621,23 @@ class PdfEngine:
             lookup = self.figure_targets if marker.kind == "figure" else self.reference_targets
             targets = lookup(source, marker.keys)
             assert (len(targets) == 1 and targets[0] and targets[0].label.startswith(expected)), label
+        # PyMuPDF4LLM must be in the build and must run without the ONNX layout model.
+        guide = root / "書き出しの試験.pdf"
+        with mu.open() as sample:
+            for number in range(2):
+                page = sample.new_page()
+                page.insert_text((55, 90), "Export Heading", fontsize=22)
+                for line in range(6):
+                    page.insert_text((55, 130 + line * 14), f"Body text of page {number + 1}, line {line + 1}.", fontsize=10)
+            sample.save(guide)
+        self.open(str(guide))
+        markdown = self.markdown_pages([0, 1])
+        assert "Export Heading" in markdown and "Body text of page 2, line 6." in markdown, "Markdown export failed."
+        assert markdown.lstrip().startswith("#"), "Markdown export lost the heading level."
+        self.write_markdown("# 試験\n", str(root / "書き出し.md"))
+        assert (root / "書き出し.md").read_bytes() == "# 試験\n".encode("utf-8"), "The Markdown file differs."
+        assert not any(name == "onnxruntime" or name.startswith("pymupdf.layout") for name in sys.modules), \
+            "The ONNX layout model was loaded."
         return raster
 
 

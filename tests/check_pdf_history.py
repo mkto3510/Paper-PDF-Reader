@@ -28,6 +28,42 @@ def make_pdf(path, *, object_streams=False, encryption=False, certification=None
         pdf.save(path, use_objstms=int(object_streams), **options)
 
 
+def make_tagged_pdf(path):
+    """A tagged PDF whose ParentTree names an element with no /P, as some Adobe PDF Library files do."""
+    with mu.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 65), "Tagged text")
+        stream = page.get_contents()[0]
+        body = pdf.xref_stream(stream)
+        pdf.update_stream(stream, b"/P <</MCID 0>> BDC\n" + body + b"\nEMC\n/Artifact <</MCID 1>> BDC\n" + body
+                          + b"\nEMC\n")
+        root, kept, orphan = (pdf.get_new_xref() for _ in range(3))
+        pdf.update_object(kept, f"<</Type/StructElem/S/P/P {root} 0 R/Pg {page.xref} 0 R/K 0>>")
+        pdf.update_object(orphan, f"<</S/Artifact/Pg {page.xref} 0 R/K 1>>")
+        pdf.update_object(root, f"<</Type/StructTreeRoot/K [{kept} 0 R]"
+                                f"/ParentTree <</Nums [0 [{kept} 0 R {orphan} 0 R]]>>/ParentTreeNextKey 1>>")
+        pdf.xref_set_key(pdf.pdf_catalog(), "StructTreeRoot", f"{root} 0 R")
+        pdf.xref_set_key(page.xref, "StructParents", "0")
+        pdf.save(path)
+
+
+def check_structure_repair(root):
+    # MuPDF adds the missing /P while drawing. Under the journal, 1.28.2 crashed this process on that write.
+    path = root / "tagged.pdf"
+    make_tagged_pdf(path)
+    engine = PdfEngine(root)
+    try:
+        engine.open(str(path))
+        assert engine.doc.journal_position() == (0, 0)
+        width, height = (int(value) for value in engine.doc[0].rect[2:])
+        assert engine.render(0, 1, (0, 0, width, height))[:2] == (width, height)
+        assert engine.render(0, 1, (0, 0, width, height), hide_highlights=True)[:2] == (width, height)
+        add_tagged = engine.edit("add_highlight", ({0: [engine.text(0)[0].glyphs[0].quad]}, "#2ea8e5", "Tagged"))
+        assert add_tagged["keys"] and engine.move_history(False)["redo"]
+    finally:
+        engine.close()
+
+
 def contents(path, password=""):
     with mu.open(path) as pdf:
         if pdf.needs_pass:
@@ -175,4 +211,6 @@ if __name__ == "__main__":
             check_history(Path(folder), object_streams=object_streams)
     with TemporaryDirectory() as folder:
         check_save_options(Path(folder))
-    print("PASS annotation journal, repeated saves, encryption, certification policy, and atomic replacement")
+    with TemporaryDirectory() as folder:
+        check_structure_repair(Path(folder))
+    print("PASS tagged-PDF repair, annotation journal, repeated saves, encryption, certification policy, and atomic replacement")

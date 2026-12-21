@@ -15,6 +15,7 @@ from .chrome import MINIMUM_WIDTH, DocumentTabs, Header, TabList
 from .dialogs import AboutDialog
 from .document_save import DocumentSave
 from .font_ui import AreaMenu
+from .markdown_export import MarkdownExport, parse_pages
 from .pane import DocumentPane
 from .reader_menus import ReaderMenus
 from .settings_dialog import SettingsDialog
@@ -433,6 +434,30 @@ class Reader(QMainWindow):
             doc = self.pane.document
             if path := self.save_destination(doc):
                 self.save_document(doc, path)
+
+    def export_markdown(self):
+        if not self.pane or not self.pane.document.info:
+            return
+        doc = self.pane.document
+        count = len(self.pane.view.pages)
+        title = self.t("Markdown に書き出す", "Export to Markdown")
+        pages = None
+        while pages is None:
+            box = self.input_box(title, self.t(f"書き出すページ（1〜{count}。例：1-5, 8。空欄ならすべて）",
+                                               f"Pages to export (1-{count}, e.g. 1-5, 8; empty for all)"),
+                                 QInputDialog.InputMode.TextInput)
+            box.setTextValue(f"1-{count}")
+            accepted, text = box.exec(), box.textValue()
+            box.deleteLater()
+            if not accepted:
+                return
+            try:
+                pages = parse_pages(text, count)
+            except ValueError:
+                self.show_error(self.t("ページの指定が正しくありません。", "The page range is not valid."))
+        path, _ = QFileDialog.getSaveFileName(self, title, str(doc.path.with_suffix(".md")), "Markdown (*.md)")
+        if path:
+            MarkdownExport(self, doc, pages, path if path.lower().endswith(".md") else path + ".md").start()
 
     def toggle_continuous(self):
         self.pane.view.set_layout(continuous=not self.pane.view.continuous)

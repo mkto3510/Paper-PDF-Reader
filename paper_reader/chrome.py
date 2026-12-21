@@ -319,6 +319,8 @@ class Header(QWidget):
         for divider, group in zip(self.separators, visible[1:]):
             divider.setVisible(any(name not in hidden for name in group))
         self.more.setVisible(bool(hidden))
+        # Place the tools now: a deferred layout leaves the search field where it was and over the More button.
+        self.tools.activate()
         if focus is self.more and not hidden:
             (self.buttons["back"] if self.buttons["back"].isEnabled() else self.buttons["open"]).setFocus()
         elif focus in (self.buttons[name] for name in hidden):
